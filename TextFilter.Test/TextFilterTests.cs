@@ -1512,6 +1512,7 @@ public class TextFilterTests
 	[DataRow("axb", "a**b")]
 	[DataRow("a/b", "a**b")]
 	[DataRow("foobar", "foo**")]
+	[DataRow("foo", "foo**")]
 	[DataRow("xfoo", "***foo")]
 	[DataRow("src/xfoo", "src/**foo")]
 	public void GlobStarJoinedToLiteralMatchesLikeSingleStar(string text, string filter)
@@ -1617,7 +1618,7 @@ public class TextFilterTests
 	[TestMethod]
 	[DataRow("src", "src/**")]
 	[DataRow("docs/a.cs", "src/**")]
-	[DataRow("foo", "foo**")]
+	[DataRow("fo", "foo**")]
 	public void TrailingGlobStarSegmentStillNeedsItsDirectory(string text, string filter)
 	{
 		Assert.IsFalse(TextFilter.IsMatch(text, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
@@ -2085,7 +2086,8 @@ public class TextFilterTests
 	public void BackslashBeforeAnOrdinaryCharacterIsStillAPathSeparator()
 	{
 		Assert.IsTrue(TextFilter.IsMatch(@"src\main.cs", @"src\main.cs", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
-		Assert.IsTrue(TextFilter.IsMatch("src/main.cs", @"src\main.cs", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		// Since #175 the backslash is its own separator, so it no longer stands in for a slash.
+		Assert.IsFalse(TextFilter.IsMatch("src/main.cs", @"src\main.cs", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
 		Assert.IsTrue(TextFilter.IsMatch(@"\server", @"\server", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
 	}
 }
