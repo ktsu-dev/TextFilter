@@ -559,6 +559,7 @@ public static partial class TextFilter
 			string literal = maskedToken[start..index];
 			char separator = maskedToken[index + MaskedGlobStar.Length];
 			bool expandBothWays = expanded < MaxExpandedGlobStarSegments;
+			bool doubled = false;
 			List<string> next = new(expansions.Count * 2);
 
 			foreach (string prefix in expansions)
@@ -571,11 +572,18 @@ public static partial class TextFilter
 				if (expandBothWays && (before.Length == 0 || IsMaskedPathSeparator(before[^1])))
 				{
 					next.Add(before);
+					doubled = true;
 				}
 			}
 
+			// Only a "**/" that actually added a zero-segment form counts against the cap, so ones
+			// joined to a literal don't use it up before a later whole-segment "**/" is reached.
 			expansions = next;
-			expanded++;
+			if (doubled)
+			{
+				expanded++;
+			}
+
 			start = index + MaskedGlobStar.Length + 1;
 			searchFrom = start;
 		}
@@ -596,7 +604,7 @@ public static partial class TextFilter
 		}
 
 		int globStarStart = expansion.Length - 2;
-		bool isWholeSegment = globStarStart == 0 || expansion[globStarStart - 1] == MaskedPathSeparator;
+		bool isWholeSegment = globStarStart == 0 || IsMaskedPathSeparator(expansion[globStarStart - 1]);
 		return isWholeSegment ? expansion[..globStarStart] + "*" : expansion;
 	}
 
