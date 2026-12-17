@@ -117,6 +117,10 @@ public static partial class TextFilter
 	private static string CacheKey(string pattern, TextFilterCaseSensitivity caseSensitivity) =>
 		caseSensitivity is TextFilterCaseSensitivity.CaseInsensitive ? "i:" + pattern : "s:" + pattern;
 
+	// Both sensitivities pass their own options. Glob.Parse without options reads DotNet.Glob's static,
+	// mutable GlobOptions.Default, so a host that sets GlobOptions.Default.Evaluation.CaseInsensitive
+	// would otherwise turn TextFilter's case-sensitive globs case-insensitive.
+	private static readonly GlobOptions CaseSensitiveGlobOptions = new() { Evaluation = { CaseInsensitive = false } };
 	private static readonly GlobOptions CaseInsensitiveGlobOptions = new() { Evaluation = { CaseInsensitive = true } };
 
 	// Filter patterns are caller-supplied text, so a pattern with catastrophic backtracking would
@@ -345,6 +349,10 @@ public static partial class TextFilter
 	/// rather than throwing: as a plain token it is left out of the optional tokens, so it neither
 	/// matches nor rejects anything; as a required token it matches everything; and as an excluded
 	/// token it excludes nothing.
+	/// <para>
+	/// Any other <c>[</c> with no closing <c>]</c> is a literal bracket, so <c>a[b</c> matches the text
+	/// <c>a[b</c> and not <c>ab</c>, the same as the escaped form <c>a[[]b</c>.
+	/// </para>
 	/// </remarks>
 	public static bool DoesMatchGlob(string text, string filter, TextFilterMatchOptions textFilterMatchOptions, TextFilterCaseSensitivity caseSensitivity = TextFilterCaseSensitivity.CaseSensitive)
 	{
@@ -357,6 +365,20 @@ public static partial class TextFilter
 		if (filterTokens.Count == 0)
 		{
 			return true; // empty filter matches all text
+		}
+
+		// The filter is split on whitespace, so under ByWholeString no single token can equal a text that
+		// contains a space ("my file.txt"). With only plain tokens, try the whole filter as one glob first;
+		// the per-token pass below still runs, so "*.jpg *.png" keeps matching "a.png" (#113).
+		string wholeFilter = filter.Trim();
+		if (textFilterMatchOptions is TextFilterMatchOptions.ByWholeString
+			&& filterTokens.Count == 1
+			&& filterTokens.ContainsKey(TextFilterTokenType.Optional)
+			&& wholeFilter.Any(char.IsWhiteSpace)
+			&& ResolveGlob(wholeFilter, caseSensitivity) is Glob[] wholeFilterGlobs
+			&& IsGlobMatch(wholeFilterGlobs, text))
+		{
+			return true;
 		}
 
 		if (!filterTokens.TryGetValue(TextFilterTokenType.Excluded, out HashSet<string>? excludedTokens))
@@ -448,25 +470,66 @@ public static partial class TextFilter
 	}
 
 	// DotNet.Glob is a file-path glob, so its * and ? stop at / and \. TextFilter filters arbitrary
-	// text, where a slash is an ordinary character, so both separators are swapped for a private-use
-	// character in the pattern and in the text before DotNet.Glob sees either.
-	private const char MaskedPathSeparator = '\uE000';
+	// text, where a slash is an ordinary character, so both separators are swapped for private-use
+	// characters in the pattern and in the text before DotNet.Glob sees either. Each separator gets
+	// its own character: sharing one would make them interchangeable, so "1/2" would also match
+	// "1\2", and excluding URLs with "-*/*" would hide every Windows path too.
+	private const char MaskedSlash = '\uE000';
+	private const char MaskedBackslash = '\uE001';
 
 	private static string MaskPathSeparators(string value) =>
-		value.Replace('/', MaskedPathSeparator).Replace('\\', MaskedPathSeparator);
+		value.Replace('/', MaskedSlash).Replace('\\', MaskedBackslash);
+
+	// Fuzzy matching goes through ktsu.FuzzySearch, which compares in Unicode normal form C, so an
+	// accented letter typed precomposed finds the same letter stored as base letter plus combining
+	// mark, as macOS file names are. Glob and regex compare raw strings, so both sides are brought to
+	// NFC here too; otherwise switching the filter type changes which items exist. Text that is
+	// already NFC, the common case, is returned as is. A string that cannot be normalized, such as one
+	// holding a lone surrogate, is matched as it is rather than thrown at the caller.
+	internal static string ToNormalizationFormC(string value)
+	{
+		try
+		{
+			return value.IsNormalized(NormalizationForm.FormC) ? value : value.Normalize(NormalizationForm.FormC);
+		}
+		catch (ArgumentException)
+		{
+			return value;
+		}
+	}
 
 	private static bool IsGlobMatch(Glob[] globs, string textToken)
 	{
-		string maskedText = MaskPathSeparators(textToken);
+		string maskedText = MaskPathSeparators(ToNormalizationFormC(textToken));
 		return globs.Any(glob => glob.IsMatch(maskedText));
 	}
 
 	// Masking also hides the separators DotNet.Glob needs to recognise "**/" as "zero or more path
 	// segments", leaving "**" followed by a literal character. Since * already crosses the masked
 	// separator, each "**/" is expanded here instead: dropped, for the zero-segment case, or kept as
-	// "*/", for "anything ending at a separator". A token matches if any expansion does. Only a "**/"
-	// that starts the token or follows a separator is dropped, since one joined to a literal is a "*".
-	private const string MaskedGlobStarSegment = "**\uE000";
+	// "*/", for "anything ending at a separator". A token matches if any expansion does. The kept form
+	// ends at the same separator the pattern wrote, so "a/**/b" still needs a "/" before the "b". Only
+	// a "**/" that starts the token or follows a separator is dropped, since one joined to a literal is a "*".
+	private const string MaskedGlobStar = "**";
+
+	private static bool IsMaskedPathSeparator(char value) => value is MaskedSlash or MaskedBackslash;
+
+	private static int IndexOfMaskedGlobStarSegment(string maskedToken, int start)
+	{
+		int index = start;
+		while ((index = maskedToken.IndexOf(MaskedGlobStar, index, StringComparison.Ordinal)) >= 0)
+		{
+			int separator = index + MaskedGlobStar.Length;
+			if (separator < maskedToken.Length && IsMaskedPathSeparator(maskedToken[separator]))
+			{
+				return index;
+			}
+
+			index++;
+		}
+
+		return -1;
+	}
 
 	// Each "**/" doubles the expansions, so only this many are expanded both ways; any beyond it keep
 	// only the "*/" form and so need at least one segment.
@@ -481,7 +544,7 @@ public static partial class TextFilter
 		int expanded = 0;
 		int index;
 
-		while ((index = maskedToken.IndexOf(MaskedGlobStarSegment, searchFrom, StringComparison.Ordinal)) >= 0)
+		while ((index = IndexOfMaskedGlobStarSegment(maskedToken, searchFrom)) >= 0)
 		{
 			// Inside a bracket class "**/" is not a globstar but the members "*" and "/". Dropping them
 			// would shrink the class, which for a negated class lets through characters it excludes, so
@@ -494,17 +557,18 @@ public static partial class TextFilter
 			}
 
 			string literal = maskedToken[start..index];
+			char separator = maskedToken[index + MaskedGlobStar.Length];
 			bool expandBothWays = expanded < MaxExpandedGlobStarSegments;
 			List<string> next = new(expansions.Count * 2);
 
 			foreach (string prefix in expansions)
 			{
 				string before = prefix + literal;
-				next.Add(before + "*" + MaskedPathSeparator);
+				next.Add(before + "*" + separator);
 
 				// Only a "**" that is a whole segment can match zero segments; joined to a literal, as
 				// in "foo**/bar", it is just "*", and dropping it would splice "foo" onto "bar".
-				if (expandBothWays && (before.Length == 0 || before[^1] == MaskedPathSeparator))
+				if (expandBothWays && (before.Length == 0 || IsMaskedPathSeparator(before[^1])))
 				{
 					next.Add(before);
 				}
@@ -512,19 +576,36 @@ public static partial class TextFilter
 
 			expansions = next;
 			expanded++;
-			start = index + MaskedGlobStarSegment.Length;
+			start = index + MaskedGlobStar.Length + 1;
 			searchFrom = start;
 		}
 
 		string tail = maskedToken[start..];
-		return [.. expansions.Select(prefix => prefix + tail).Distinct(StringComparer.Ordinal)];
+		return [.. expansions.Select(prefix => ExpandTrailingGlobStar(prefix + tail)).Distinct(StringComparer.Ordinal)];
+	}
+
+	// A trailing whole-segment "**", as in "src/**", should match the empty remainder too, so that
+	// "dir/**" matches at least what "dir/*" does, "dir/" included. With the separator masked,
+	// DotNet.Glob reads it as "**" joined to a literal, which needs at least one more character. Since
+	// * already crosses the masked separator, a plain "*" means the same and also matches nothing.
+	private static string ExpandTrailingGlobStar(string expansion)
+	{
+		if (!expansion.EndsWith("**", StringComparison.Ordinal))
+		{
+			return expansion;
+		}
+
+		int globStarStart = expansion.Length - 2;
+		bool isWholeSegment = globStarStart == 0 || IsMaskedPathSeparator(expansion[globStarStart - 1]);
+		return isWholeSegment ? expansion[..globStarStart] + "*" : expansion;
 	}
 
 	// DotNet.Glob only reads "**" as a wildcard when it is a whole path segment; joined to anything
 	// else, as in "**foo" or "a**b", it matches no characters at all, so a doubled star
 	// would empty the list where "*" matches. Outside a whole segment a run of stars means no more than
-	// one star does, so each such run is collapsed to "*". A whole-segment "**" ("**/x", "a/**") is left
-	// for ExpandGlobStarSegments, and stars inside a bracket class are members, so they are left too.
+	// one star does, so each such run is collapsed to "*". A whole-segment run ("**/x", "a/**") is capped at
+	// "**" and left for ExpandGlobStarSegments: a longer run such as "***/" would otherwise leave a stray "*"
+	// joined to the "**" and match nothing. Stars inside a bracket class are members, so they are left too.
 	internal static string CollapseJoinedGlobStars(string token)
 	{
 		if (!token.Contains("**", StringComparison.Ordinal))
@@ -564,7 +645,7 @@ public static partial class TextFilter
 			bool startsSegment = index == 0 || IsPathSeparator(token[index - 1]);
 			bool endsSegment = runEnd == token.Length || IsPathSeparator(token[runEnd]);
 			int runLength = runEnd - index;
-			result.Append('*', runLength > 1 && !(startsSegment && endsSegment) ? 1 : runLength);
+			result.Append('*', runLength > 1 && !(startsSegment && endsSegment) ? 1 : Math.Min(runLength, 2));
 			index = runEnd;
 		}
 
@@ -617,8 +698,12 @@ public static partial class TextFilter
 	// explicit character list it means, which it does read correctly, negation and case folding
 	// included: "[0-9a-f]" becomes "[0123456789abcdef]" and "[a-z-]" becomes "[-abc...z]". A lone
 	// letter or digit range is left for DotNet.Glob to match natively, since it reads that form
-	// correctly and it may span far more characters than are worth listing. A class with no closing
-	// "]" is left alone and stays unparseable.
+	// correctly and it may span far more characters than are worth listing.
+	// A "[" with no closing "]" is a literal, as fnmatch and bash treat it, so it is written as "[[]".
+	// DotNet.Glob would otherwise read it as a class running to the end of the token, and "a[b" would
+	// match "ab" but not "a[b". The exception is a class left open after a dash ("file[0-"), a range
+	// still being typed: it is left alone and stays unparseable, so it is ignored as documented on
+	// DoesMatchGlob.
 	// A class that would list more than MaxGlobClassMembers characters ("[가-힣a-z]") is costly to match
 	// as a list, so a class that is not negated is split instead: each letter or digit range in it is
 	// matched natively, the rest is listed, and the token becomes one alternative per piece, matching if
@@ -633,7 +718,7 @@ public static partial class TextFilter
 
 	internal static IReadOnlyList<string>? ExpandGlobClasses(string token)
 	{
-		if (!token.Contains(']'))
+		if (!token.Contains('['))
 		{
 			return [token];
 		}
@@ -651,7 +736,15 @@ public static partial class TextFilter
 			int close = FindGlobClassEnd(token, open, out bool negated, out int contentStart);
 			if (close < 0)
 			{
-				break;
+				if (token.EndsWith('-'))
+				{
+					break;
+				}
+
+				string unclosedLiteral = token[index..open];
+				results.ForEach(result => result.Append(unclosedLiteral).Append("[[]"));
+				index = open + 1;
+				continue;
 			}
 
 			string content = token[contentStart..close];
@@ -688,33 +781,42 @@ public static partial class TextFilter
 			return [(negated ? "[!" : "[") + content + "]"];
 		}
 
+		if (IsReversedLetterRange(content))
+		{
+			return [negated ? "[!9-0]" : "[9-0]"];
+		}
+
 		List<char> singles = [];
 		List<(char First, char Last)> ranges = [];
 		ReadGlobClassMembers(content, singles, ranges);
 
 		long memberCount = singles.Count + ranges.Sum(range => Math.Max(0L, range.Last - range.First + 1L));
-		if (!negated && memberCount > MaxGlobClassMembers)
+		if (!negated && memberCount > MaxGlobClassMembers && SplitGlobClass(singles, ranges, maxPieces) is List<string> pieces)
 		{
-			// A reversed range has no members, so it adds no piece.
-			List<(char First, char Last)> listedRanges = [.. ranges.Where(range => range.First <= range.Last && !IsNativeGlobRange(range.First, range.Last))];
-			List<string> pieces = [.. ranges
-				.Where(range => range.First <= range.Last && IsNativeGlobRange(range.First, range.Last))
-				.Select(range => $"[{range.First}-{range.Last}]")
-				.Distinct(StringComparer.Ordinal)];
-
-			string? rest = ToGlobCharacterList(CollectGlobClassMembers(singles, listedRanges), negated: false);
-			if (rest is not null)
-			{
-				pieces.Add(rest);
-			}
-
-			if (pieces.Count <= maxPieces)
-			{
-				return pieces;
-			}
+			return pieces;
 		}
 
 		return ToGlobCharacterList(CollectGlobClassMembers(singles, ranges), negated) is string list ? [list] : null;
+	}
+
+	// Splits a large non-negated class into a piece per native range plus one listed piece for the rest,
+	// or returns null if that gives more than maxPieces pieces.
+	private static List<string>? SplitGlobClass(List<char> singles, List<(char First, char Last)> ranges, int maxPieces)
+	{
+		// A reversed range has no members, so it adds no piece.
+		List<(char First, char Last)> listedRanges = [.. ranges.Where(range => range.First <= range.Last && !IsNativeGlobRange(range.First, range.Last))];
+		List<string> pieces = [.. ranges
+			.Where(range => range.First <= range.Last && IsNativeGlobRange(range.First, range.Last))
+			.Select(range => $"[{range.First}-{range.Last}]")
+			.Distinct(StringComparer.Ordinal)];
+
+		string? rest = ToGlobCharacterList(CollectGlobClassMembers(singles, listedRanges), negated: false);
+		if (rest is not null)
+		{
+			pieces.Add(rest);
+		}
+
+		return pieces.Count <= maxPieces ? pieces : null;
 	}
 
 	// Returns the index of the "]" closing the class opened at "open", or -1 if it is never closed.
@@ -733,20 +835,30 @@ public static partial class TextFilter
 		return contentStart < token.Length ? token.IndexOf(']', contentStart + 1) : -1;
 	}
 
-	// A range that spans "/" or "\" is listed instead, so the separator in it is masked like any other
-	// literal one; left native, it would never contain the masked separator in the text ("[A-z]"). A
-	// range that spans the mask itself is listed too: left native, it would contain every masked
-	// separator in the text ("[ア-ｚ]" matching "/").
+	// A lone range is left for DotNet.Glob only when its endpoints are letters sharing a case (both upper,
+	// both lower, or both uncased) or are both digits. Under
+	// CaseInsensitive, DotNet.Glob lowercases the endpoints, which would turn the mixed-case "A-z" into
+	// "a-z" (losing "_" and "["), so a mixed-case range is listed by ToGlobCharacterList instead.
+	// A range that spans "/" or "\" is listed too, so the separator in it is masked like any other
+	// literal one; left native, it would never contain the masked separator in the text. A range
+	// that spans a mask itself is listed too: left native, it would contain every masked separator
+	// in the text ("[ア-ｚ]" matching "/").
 	private static bool IsNativeGlobRange(string content) =>
 		content.Length == 3 && content[1] == '-' && content[0] != ']' && IsNativeGlobRange(content[0], content[2]);
 
 	private static bool IsNativeGlobRange(char first, char last) =>
-		((char.IsLetter(first) && char.IsLetter(last)) || (char.IsAsciiDigit(first) && char.IsAsciiDigit(last)))
+		((char.IsLetter(first) && char.IsLetter(last) && char.IsUpper(first) == char.IsUpper(last) && char.IsLower(first) == char.IsLower(last))
+			|| (char.IsAsciiDigit(first) && char.IsAsciiDigit(last)))
 		&& !SpansPathSeparator(first, last);
 
 	private static bool SpansPathSeparator(char first, char last) =>
 		(first <= '/' && '/' <= last) || (first <= '\\' && '\\' <= last)
-		|| (first <= MaskedPathSeparator && MaskedPathSeparator <= last);
+		|| (first <= MaskedSlash && MaskedSlash <= last) || (first <= MaskedBackslash && MaskedBackslash <= last);
+
+	// A lone reversed letter range, such as "a-Z", matches nothing, but DotNet.Glob would fold it to "a-z"
+	// under CaseInsensitive. It is written as a reversed digit range, which case folding leaves alone.
+	private static bool IsReversedLetterRange(string content) =>
+		content.Length == 3 && content[1] == '-' && char.IsLetter(content[0]) && char.IsLetter(content[2]) && content[0] > content[2];
 
 	// Reads the class members with the usual glob rules: a leading "]" and a leading or trailing "-" are
 	// literal, and "x-y" is an inclusive range.
@@ -769,17 +881,18 @@ public static partial class TextFilter
 		}
 	}
 
-	// The mask is left out of a range that merely passes over it, because after masking it stands for
-	// "/" and "\", which the range does not contain. A "/" or "\" that is a member is masked into the
-	// class anyway.
+	// The masks are left out of a range that merely passes over them, because after masking they stand
+	// for "/" and "\", which the range does not contain. A "/" or "\" that is a member is masked into
+	// the class anyway. A range made only of masks is kept as written, so it never becomes empty.
 	private static SortedSet<char> CollectGlobClassMembers(List<char> singles, List<(char First, char Last)> ranges)
 	{
 		SortedSet<char> members = [.. singles];
 		foreach ((char first, char last) in ranges)
 		{
+			bool onlyMasks = IsMaskedPathSeparator(first) && IsMaskedPathSeparator(last);
 			for (int member = first; member <= last; member++)
 			{
-				if (member != MaskedPathSeparator || first == last)
+				if (onlyMasks || !IsMaskedPathSeparator((char)member))
 				{
 					members.Add((char)member);
 				}
@@ -833,6 +946,8 @@ public static partial class TextFilter
 	// Returns null for a token that cannot be parsed, so each caller can decide what ignoring it means.
 	private static Glob[]? ResolveGlob(string filterToken, TextFilterCaseSensitivity caseSensitivity)
 	{
+		// Normalized before the cache key is taken, so the NFC and NFD spellings of one filter share an entry.
+		filterToken = ToNormalizationFormC(filterToken);
 		string cacheKey = CacheKey(filterToken, caseSensitivity);
 
 		if (!GlobCache.TryGetValue(cacheKey, out Glob[]? globs))
@@ -850,7 +965,7 @@ public static partial class TextFilter
 					.Where(pattern => pattern.Length != 0)
 					.Select(pattern => caseSensitivity is TextFilterCaseSensitivity.CaseInsensitive
 						? Glob.Parse(pattern, CaseInsensitiveGlobOptions)
-						: Glob.Parse(pattern))];
+						: Glob.Parse(pattern, CaseSensitiveGlobOptions))];
 				globs = parsed is { Length: > 0 } ? parsed : null;
 			}
 			catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -895,6 +1010,9 @@ public static partial class TextFilter
 		Ensure.NotNull(text);
 		Ensure.NotNull(filter);
 
+		text = ToNormalizationFormC(text);
+		filter = ToNormalizationFormC(filter);
+
 		// check if regex is valid
 		HashSet<string> textTokens = ExtractTextTokens(text, textFilterMatchOptions);
 		string cacheKey = CacheKey(filter, caseSensitivity);
@@ -907,20 +1025,22 @@ public static partial class TextFilter
 		// Swapped for RegexMatchNothing if the pattern times out partway through
 		Regex activeRegex = regex;
 
+		// No single word contains whitespace, so a pattern like "hello world" or "o\sw" can only ever
+		// match the whole text. Under ByWordAny, try that first; the per-word pass below still runs,
+		// so a word-anchored pattern like "^world" keeps matching "hello world". It comes before the
+		// no-words check below because blank text has no words at all, so a pattern written to find
+		// blank entries, such as "^\s*$" or "\s", can only ever match the whole text.
+		if (textFilterMatchOptions is TextFilterMatchOptions.ByWordAny && IsMatchWithinTimeout(ref activeRegex, cacheKey, text))
+		{
+			return true;
+		}
+
 		// Text with no words -- "" or "   " split by word -- has nothing for the pattern to match.
 		// Without this, Enumerable.All over the empty set is vacuously true, so under ByWordAll blank
 		// text matched every pattern while the glob path reported no match for the same input.
 		if (textTokens.Count == 0)
 		{
 			return false;
-		}
-
-		// No single word contains whitespace, so a pattern like "hello world" or "o\sw" can only ever
-		// match the whole text. Under ByWordAny, try that first; the per-word pass below still runs,
-		// so a word-anchored pattern like "^world" keeps matching "hello world".
-		if (textFilterMatchOptions is TextFilterMatchOptions.ByWordAny && IsMatchWithinTimeout(ref activeRegex, cacheKey, text))
-		{
-			return true;
 		}
 
 		Func<IEnumerable<string>, Func<string, bool>, bool> matchFunc = textFilterMatchOptions is TextFilterMatchOptions.ByWordAny
