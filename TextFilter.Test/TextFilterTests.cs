@@ -420,7 +420,7 @@ public class TextFilterTests
 	public void GetHintReturnsCorrectHintForGlob()
 	{
 		string result = TextFilter.GetHint(TextFilterType.Glob);
-		Assert.AreEqual("glob pattern, 'optional1* opti?nal2 +required -excluded' etc, text must contain one of the optional tokens, all of the required tokens, and none of the excluded tokens", result);
+		Assert.AreEqual("glob pattern, 'optional1* opti?nal2 +required -excluded' etc, text must contain one of the optional tokens, all of the required tokens, and none of the excluded tokens; a token starting with + is required, and one starting with -, ! or ^ is excluded; put \\ before a leading +, -, ! or ^ to match it literally, as in \\+page.svelte", result);
 	}
 
 	[TestMethod]
@@ -978,6 +978,49 @@ public class TextFilterTests
 	}
 
 	[TestMethod]
+	[DataRow("[A-z]", "_", true)]
+	[DataRow("[A-z]", "[", true)]
+	[DataRow("[A-z]", "m", true)]
+	[DataRow("[Z-a]", "a", true)]
+	[DataRow("[Z-a]", "_", true)]
+	[DataRow("[Z-a]", "b", false)]
+	[DataRow("[!A-z]", "_", false)]
+	[DataRow("[!A-z]", "{", true)]
+	[DataRow("[a-Z]", "z", false)]
+	[DataRow("[!a-Z]", "z", true)]
+	public void GlobRangeWithMixedCaseEndpointsMatchesTheSameUnderBothSensitivities(string pattern, string text, bool expected)
+	{
+		// Under CaseInsensitive, DotNet.Glob lowercases a range's endpoints, so "A-z" became "a-z" and
+		// lost "_" and "[", "Z-a" became the empty "z-a", and the reversed "a-Z" became "a-z".
+		foreach (TextFilterCaseSensitivity caseSensitivity in new[] { TextFilterCaseSensitivity.CaseSensitive, TextFilterCaseSensitivity.CaseInsensitive })
+		{
+			Assert.AreEqual(expected, TextFilter.IsMatch(text, pattern, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity), caseSensitivity.ToString());
+		}
+	}
+
+	[TestMethod]
+	public void GlobRangeWithSameCaseEndpointsStillFoldsUnderCaseInsensitive()
+	{
+		Assert.IsTrue(TextFilter.IsMatch("M", "[a-z]", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, TextFilterCaseSensitivity.CaseInsensitive));
+		Assert.IsFalse(TextFilter.IsMatch("M", "[a-z]", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, TextFilterCaseSensitivity.CaseSensitive));
+		Assert.IsTrue(TextFilter.IsMatch("m", "[A-Z]", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, TextFilterCaseSensitivity.CaseInsensitive));
+	}
+
+	[TestMethod]
+	public void CaseInsensitiveGlobClassMatchesEverythingCaseSensitiveDoes()
+	{
+		string[] patterns = ["[A-z]", "[Z-a]", "[a-Z]", "[a-z]", "[A-Z]", "[0-9]"];
+		for (char c = ' '; c <= '~'; c++)
+		{
+			string text = c.ToString();
+			foreach (string pattern in patterns.Where(p => TextFilter.IsMatch(text, p, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, TextFilterCaseSensitivity.CaseSensitive)))
+			{
+				Assert.IsTrue(TextFilter.IsMatch(text, pattern, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, TextFilterCaseSensitivity.CaseInsensitive), $"{pattern} on '{text}'");
+			}
+		}
+	}
+
+	[TestMethod]
 	public void GlobClassWithATrailingDashMatchesTheDashLiterally()
 	{
 		// A "-" just before "]" is a literal dash, so "file[a-]" is a finished pattern matching "filea"
@@ -1003,6 +1046,31 @@ public class TextFilterTests
 	}
 
 	[TestMethod]
+	public void GlobWithAnUnclosedBracketMatchesTheBracketLiterally()
+	{
+		// A "[" with no closing "]" is a literal, as in fnmatch and bash. DotNet.Glob read it as a class
+		// running to the end of the token, so "a[b" matched "ab" but not "a[b", and "-log[1" hid "log1".
+		List<string> items = ["log[", "log[1", "log1", "logb", "a[b", "ab", "readme.md"];
+		foreach (TextFilterCaseSensitivity caseSensitivity in new[] { TextFilterCaseSensitivity.CaseSensitive, TextFilterCaseSensitivity.CaseInsensitive })
+		{
+			Assert.IsTrue(TextFilter.IsMatch("a[b", "a[b", TextFilterType.Glob, TextFilterMatchOptions.ByWordAny, caseSensitivity));
+			Assert.IsFalse(TextFilter.IsMatch("ab", "a[b", TextFilterType.Glob, TextFilterMatchOptions.ByWordAny, caseSensitivity));
+			CollectionAssert.AreEqual(
+				new List<string> { "log[" },
+				TextFilter.Filter(items, "log[", TextFilterType.Glob, TextFilterMatchOptions.ByWordAny, caseSensitivity).ToList());
+			CollectionAssert.AreEqual(
+				new List<string> { "log[1" },
+				TextFilter.Filter(items, "log[1", TextFilterType.Glob, TextFilterMatchOptions.ByWordAny, caseSensitivity).ToList());
+			CollectionAssert.AreEqual(
+				new List<string> { "log[", "log1", "logb", "a[b", "ab", "readme.md" },
+				TextFilter.Filter(items, "-log[1", TextFilterType.Glob, TextFilterMatchOptions.ByWordAny, caseSensitivity).ToList());
+			CollectionAssert.AreEqual(
+				new List<string> { "a[b" },
+				TextFilter.Filter(items, "a[[]b", TextFilterType.Glob, TextFilterMatchOptions.ByWordAny, caseSensitivity).ToList());
+		}
+	}
+
+	[TestMethod]
 	[DataRow("file[a-]", "file[-a]")]
 	[DataRow("file[!a-]", "file[!-a]")]
 	[DataRow("[0-9a-]x[b-]", "[-0123456789a]x[-b]")]
@@ -1023,13 +1091,18 @@ public class TextFilterTests
 	[DataRow("file[0-", "file[0-")]
 	[DataRow("a]b", "a]b")]
 	[DataRow("[a-]x[0-", "[-a]x[0-")]
+	[DataRow("a[b", "a[[]b")]
+	[DataRow("log[", "log[[]")]
+	[DataRow("a[b[c", "a[[]b[[]c")]
+	[DataRow("[ab]x[c", "[ab]x[[]c")]
+	[DataRow("a[[]b", "a[[]b")]
 	[DataRow("x[^a]", "x[!a]")]
 	[DataRow("[^a-]", "[!-a]")]
 	[DataRow("[^0-9]", "[!0-9]")]
 	[DataRow("[^0-9a-f]", "[!0123456789abcdef]")]
 	[DataRow("[^]a]", "[!]a]")]
 	[DataRow("x[a^]", "x[a^]")]
-	[DataRow("x[^a", "x[^a")]
+	[DataRow("x[^a", "x[[]^a")]
 	public void ExpandGlobClassesRewritesOnlyClassesDotNetGlobMisreads(string token, string expected) =>
 		CollectionAssert.AreEqual(new[] { expected }, TextFilter.ExpandGlobClasses(token)?.ToArray());
 
@@ -1173,17 +1246,17 @@ public class TextFilterTests
 	}
 
 	[TestMethod]
-	[DataRow("[.-0]", "/ . 0", "a -")]
-	[DataRow("[!.-0]", "a -", "/ . 0")]
-	[DataRow("[A-z]", "\\ A _ z", "0 {")]
-	[DataRow("[!A-z]", "0 {", "\\ A _ z")]
-	[DataRow("[*-0]", "/ \\ * 0", "a")]
+	[DataRow("[.-0]", "/ . 0", "a - \\")]
+	[DataRow("[!.-0]", "a - \\", "/ . 0")]
+	[DataRow("[A-z]", "\\ A _ z", "0 { /")]
+	[DataRow("[!A-z]", "0 { /", "\\ A _ z")]
+	[DataRow("[*-0]", "/ * 0", "a \\")]
 	[DataRow("[a-z]", "a q z", "/ \\ A")]
 	public void GlobClassRangeSpanningAPathSeparatorMatchesIt(string pattern, string matching, string notMatching)
 	{
 		// Path separators are masked to a private-use character in the pattern and the text, so a range
-		// left for DotNet.Glob to match natively never contained a masked "/" or "\" (#157). The two
-		// separators share one mask (#132), so these rows don't try to tell "/" and "\" apart.
+		// left for DotNet.Glob to match natively never contained a masked "/" or "\" (#157). Each
+		// separator has its own mask (#132), so a range holding one of them doesn't match the other.
 		ArgumentNullException.ThrowIfNull(matching);
 		ArgumentNullException.ThrowIfNull(notMatching);
 		foreach (string text in matching.Split(' '))
@@ -1261,6 +1334,47 @@ public class TextFilterTests
 		CollectionAssert.AreEqual(
 			new List<string>(),
 			TextFilter.Filter([text], "zzz", filterType, TextFilterMatchOptions.ByWordAll).ToList());
+	}
+
+	[TestMethod]
+	[DataRow("   ", @"\s")]
+	[DataRow("   ", @"^\s*$")]
+	[DataRow("   ", @"\s+")]
+	[DataRow("", "^$")]
+	[DataRow("", @"^\s*$")]
+	[DataRow(" \t ", @"^\s*$")]
+	public void RegexByWordAnyMatchesBlankTextWithAPatternForBlankText(string text, string pattern)
+	{
+		// Blank text splits into no words, and the no-words guard used to return before the whole-text
+		// attempt, so a filter written to find blank entries missed exactly those under the default.
+		Assert.IsTrue(TextFilter.IsMatch(text, pattern, TextFilterType.Regex), $"'{pattern}' should match '{text}' under ByWordAny.");
+		Assert.IsTrue(TextFilter.IsMatch(text, pattern, TextFilterType.Regex, TextFilterMatchOptions.ByWholeString), $"'{pattern}' should match '{text}' under ByWholeString.");
+	}
+
+	[TestMethod]
+	[DataRow("   ", @"\s")]
+	[DataRow("", "^$")]
+	[DataRow("   ", @"^\s*$")]
+	public void RegexByWordAllStillMatchesNoBlankText(string text, string pattern)
+	{
+		Assert.IsFalse(TextFilter.IsMatch(text, pattern, TextFilterType.Regex, TextFilterMatchOptions.ByWordAll));
+	}
+
+	[TestMethod]
+	[DataRow("")]
+	[DataRow("   ")]
+	public void RegexByWordAnyDoesNotMatchBlankTextWithAPatternThatNeedsAWord(string text)
+	{
+		Assert.IsFalse(TextFilter.IsMatch(text, "zzz", TextFilterType.Regex));
+		Assert.IsFalse(TextFilter.IsMatch(text, @"\w", TextFilterType.Regex));
+	}
+
+	[TestMethod]
+	public void RegexByWordAnyFilterKeepsTheBlankEntries()
+	{
+		CollectionAssert.AreEqual(
+			new List<string> { "", "   " },
+			TextFilter.Filter(["", "hello", "   ", "a b"], @"^\s*$", TextFilterType.Regex).ToList());
 	}
 
 	[TestMethod]
@@ -1401,6 +1515,89 @@ public class TextFilterTests
 	}
 
 	[TestMethod]
+	[DataRow("xfoo", "**foo")]
+	[DataRow("foo", "**foo")]
+	[DataRow("ab", "a**b")]
+	[DataRow("axb", "a**b")]
+	[DataRow("a/b", "a**b")]
+	[DataRow("foobar", "foo**")]
+	[DataRow("xfoo", "***foo")]
+	[DataRow("src/xfoo", "src/**foo")]
+	public void GlobStarJoinedToLiteralMatchesLikeSingleStar(string text, string filter)
+	{
+		Assert.IsTrue(TextFilter.IsMatch(text, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+	}
+
+	[TestMethod]
+	[DataRow("xbar", "**foo")]
+	[DataRow("ac", "a**b")]
+	public void GlobStarJoinedToLiteralStillRequiresTheLiteral(string text, string filter)
+	{
+		Assert.IsFalse(TextFilter.IsMatch(text, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+	}
+
+	[TestMethod]
+	public void GlobStarJoinedToLiteralFiltersItems()
+	{
+		List<string> result = [.. TextFilter.Filter(["xfoo", "foo", "bar"], "**foo")];
+
+		Assert.AreEqual(2, result.Count);
+		Assert.AreEqual("xfoo", result[0]);
+		Assert.AreEqual("foo", result[1]);
+	}
+
+	[TestMethod]
+	[DataRow("a/x.cs", "***/x.cs")]
+	[DataRow("x.cs", "***/x.cs")]
+	[DataRow("a/b", "***/b")]
+	[DataRow("a/b", "****/b")]
+	[DataRow("a/b", "*****/b")]
+	[DataRow("b", "*****/b")]
+	[DataRow("a/b/c", "a/***/c")]
+	[DataRow("a/c", "a/***/c")]
+	[DataRow("a/b/c", "a/*****/c")]
+	[DataRow("x.cs", "***x.cs")]
+	public void WholeSegmentStarRunMatchesLikeGlobStar(string text, string filter)
+	{
+		Assert.IsTrue(TextFilter.IsMatch(text, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsTrue(TextFilter.IsMatch(text, filter));
+	}
+
+	[TestMethod]
+	[DataRow("a/y.cs", "***/x.cs")]
+	[DataRow("a/b/d", "a/***/c")]
+	public void WholeSegmentStarRunStillRequiresTheLiteral(string text, string filter)
+	{
+		Assert.IsFalse(TextFilter.IsMatch(text, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+	}
+
+	[TestMethod]
+	public void WholeSegmentStarRunExclusionExcludesItems()
+	{
+		List<string> result = [.. TextFilter.Filter(["a/tmp", "a/keep"], "-***/tmp")];
+
+		Assert.AreEqual(1, result.Count);
+		Assert.AreEqual("a/keep", result[0]);
+	}
+
+	[TestMethod]
+	[DataRow("***/x.cs", "**/x.cs")]
+	[DataRow("a/*****/c", "a/**/c")]
+	[DataRow("***", "**")]
+	[DataRow("x[***]", "x[***]")]
+
+	[DataRow("x[!**]", "x[!**]")]
+	[DataRow("**/a", "**/a")]
+	[DataRow("a/**", "a/**")]
+	[DataRow("**", "**")]
+	[DataRow("a**b", "a*b")]
+	[DataRow("foo**/bar", "foo*/bar")]
+	public void CollapseJoinedGlobStarsLeavesWholeSegmentsAndClasses(string token, string expected)
+	{
+		Assert.AreEqual(expected, TextFilter.CollapseJoinedGlobStars(token));
+	}
+
+	[TestMethod]
 	public void GlobStarSlashFiltersPathItems()
 	{
 		List<string> result = [.. TextFilter.Filter(["src/a.cs", "src/x/a.cs", "docs/readme.md"], "src/**/*.cs", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString)];
@@ -1411,9 +1608,80 @@ public class TextFilterTests
 	}
 
 	[TestMethod]
+	[DataRow("src/", "src/**")]
+	[DataRow("src/a.cs", "src/**")]
+	[DataRow("src/lib/b.cs", "src/**")]
+	[DataRow("a/b/", "a/**/b/**")]
+	[DataRow("/", "/**")]
+	[DataRow("-b/", "*/**")]
+	[DataRow("-/", "?/**")]
+	[DataRow("b-/", "b-/**")]
+	[DataRow(@"src\", @"src\**")]
+	public void TrailingGlobStarSegmentMatchesTheEmptyRemainder(string text, string filter)
+	{
+		Assert.IsTrue(TextFilter.IsMatch(text, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsTrue(TextFilter.IsMatch(text, filter));
+	}
+
+	[TestMethod]
+	[DataRow("src", "src/**")]
+	[DataRow("docs/a.cs", "src/**")]
+	[DataRow("foo", "foo**")]
+	public void TrailingGlobStarSegmentStillNeedsItsDirectory(string text, string filter)
+	{
+		Assert.IsFalse(TextFilter.IsMatch(text, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+	}
+
+	[TestMethod]
+	public void TrailingGlobStarSegmentFiltersLikeASingleStar()
+	{
+		string[] items = ["src/", "src/a.cs", "src/lib/b.cs", "build/", "build/out.dll", "readme.md"];
+
+		List<string> included = ["src/", "src/a.cs", "src/lib/b.cs"];
+		List<string> excluded = ["src/", "src/a.cs", "src/lib/b.cs", "readme.md"];
+
+		CollectionAssert.AreEqual(included, TextFilter.Filter(items, "src/**").ToList());
+		CollectionAssert.AreEqual(TextFilter.Filter(items, "src/*").ToList(), TextFilter.Filter(items, "src/**").ToList());
+		CollectionAssert.AreEqual(excluded, TextFilter.Filter(items, "-build/**").ToList());
+	}
+
+	[TestMethod]
 	public void GlobStarSlashMatchesCaseInsensitively()
 	{
 		Assert.IsTrue(TextFilter.IsMatch("Docs/README.md", "**/readme.md", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, TextFilterCaseSensitivity.CaseInsensitive));
+	}
+
+	[TestMethod]
+	[DataRow(TextFilterCaseSensitivity.CaseSensitive)]
+	[DataRow(TextFilterCaseSensitivity.CaseInsensitive)]
+	public void GlobTellsSlashAndBackslashApart(TextFilterCaseSensitivity caseSensitivity)
+	{
+		// Both separators used to be masked to the same character, so either one matched the other (#132).
+		CollectionAssert.AreEqual(
+			new List<string> { "1/2" },
+			TextFilter.Filter(["C:\\temp\\x", "1/2", "1\\2"], "1/2", TextFilterType.Glob, caseSensitivity: caseSensitivity).ToList());
+		CollectionAssert.AreEqual(
+			new List<string> { "1\\2" },
+			TextFilter.Filter(["1/2", "1\\2"], "1\\2", TextFilterType.Glob, caseSensitivity: caseSensitivity).ToList());
+		Assert.IsFalse(TextFilter.IsMatch("a\\b", "a/b", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+		Assert.IsFalse(TextFilter.IsMatch("a/b", "a\\b", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+
+		// Excluding URLs keeps Windows paths.
+		CollectionAssert.AreEqual(
+			new List<string> { "C:\\temp", "plain" },
+			TextFilter.Filter(["C:\\temp", "http://x", "plain"], "-*/*", TextFilterType.Glob, caseSensitivity: caseSensitivity).ToList());
+
+		// Wildcards still cross either separator (#114).
+		Assert.IsTrue(TextFilter.IsMatch("a/b\\c", "a*c", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+		Assert.IsTrue(TextFilter.IsMatch("a\\b", "a?b", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+	}
+
+	[TestMethod]
+	[DataRow(@"src\x\a.cs", @"src/**/*.cs")]
+	[DataRow(@"src/x/a.cs", @"src\**\*.cs")]
+	public void GlobStarSegmentEndsAtTheSeparatorThePatternWrote(string text, string filter)
+	{
+		Assert.IsFalse(TextFilter.IsMatch(text, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
 	}
 
 	[TestMethod]
@@ -1632,6 +1900,39 @@ public class TextFilterTests
 		Assert.IsNotEmpty(result);
 	}
 
+	[TestMethod]
+	[DataRow("foo bar", "foo bar")]
+	[DataRow("my file.txt", "my file.txt")]
+	[DataRow("my file.txt", "  my file.txt  ")]
+	[DataRow("my file.txt", "my *.txt")]
+	public void GlobByWholeStringMatchesTextContainingASpace(string text, string filter)
+	{
+		Assert.IsTrue(TextFilter.IsMatch(text, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+	}
+
+	[TestMethod]
+	public void GlobByWholeStringWithASpaceStillNeedsTheWholeTextToMatch()
+	{
+		Assert.IsFalse(TextFilter.IsMatch("foo bar baz", "foo bar", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsFalse(TextFilter.IsMatch("foo  bar", "foo bar", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsFalse(TextFilter.IsMatch("Foo bar", "foo bar", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsTrue(TextFilter.IsMatch("Foo Bar", "foo bar", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, TextFilterCaseSensitivity.CaseInsensitive));
+	}
+
+	[TestMethod]
+	public void GlobByWholeStringKeepsMultiplePatternsAndPrefixedTokens()
+	{
+		// #113: each pattern is still tried on its own.
+		Assert.IsTrue(TextFilter.IsMatch("a.png", "*.jpg *.png", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsFalse(TextFilter.IsMatch("a.gif", "*.jpg *.png", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+
+		// A filter with an excluded or required token is not tried whole, so those tokens behave as before.
+		Assert.IsFalse(TextFilter.IsMatch("a.png", "*.png -a.*", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsTrue(TextFilter.IsMatch("b.png", "*.png -a.*", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsTrue(TextFilter.IsMatch("a.png", "*.png +a.*", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsFalse(TextFilter.IsMatch("b.png", "*.png +a.*", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+	}
+
 	// Assemblies compiled against 1.6 or earlier bind to these exact signatures, so each must still
 	// exist in the binary even though source callers now resolve to the case-sensitivity overloads.
 	[TestMethod]
@@ -1683,5 +1984,117 @@ public class TextFilterTests
 		Assert.IsTrue(TextFilter.AllTokensMatchGlobFilter("hel*", ["Hello"], TextFilterCaseSensitivity.CaseInsensitive));
 		Assert.HasCount(1, TextFilter.Filter(["Hello", "hello"], "Hello", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString).ToList());
 		Assert.HasCount(1, TextFilter.Filter([(1, "Hello"), (2, "hello")], t => t.Item2, "Hello", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString).ToList());
+	}
+
+	// "Café menu.pdf" with the é precomposed (NFC, as a keyboard types it) and decomposed into e plus
+	// a combining acute accent (NFD, as macOS stores file names).
+	private const string CafeNfc = "Caf\u00E9 menu.pdf";
+	private const string CafeNfd = "Cafe\u0301 menu.pdf";
+
+	[TestMethod]
+	[DataRow(CafeNfd, "Caf\u00E9*")]
+	[DataRow(CafeNfd, "*\u00E9*")]
+	[DataRow(CafeNfd, "Caf[\u00E9\u00E8]*")]
+	[DataRow(CafeNfd, "Caf?*")]
+	[DataRow(CafeNfc, "Cafe\u0301*")]
+	[DataRow(CafeNfc, "*e\u0301*")]
+	[DataRow(CafeNfc, "Caf[e\u0301e\u0300]*")]
+	public void GlobMatchesTextInTheOtherUnicodeNormalForm(string text, string filter)
+	{
+		Assert.IsTrue(TextFilter.IsMatch(text, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsTrue(TextFilter.IsMatch(text, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, TextFilterCaseSensitivity.CaseInsensitive));
+		Assert.IsTrue(TextFilter.IsMatch(text, filter));
+	}
+
+	[TestMethod]
+	[DataRow(CafeNfd, "Caf\u00E9", TextFilterCaseSensitivity.CaseSensitive)]
+	[DataRow(CafeNfd, "caf\u00E9", TextFilterCaseSensitivity.CaseInsensitive)]
+	[DataRow(CafeNfc, "Cafe\u0301", TextFilterCaseSensitivity.CaseSensitive)]
+	[DataRow(CafeNfc, "CAFE\u0301", TextFilterCaseSensitivity.CaseInsensitive)]
+	[DataRow(CafeNfd, "^Caf[\u00E9\u00E8] menu", TextFilterCaseSensitivity.CaseSensitive)]
+	public void RegexMatchesTextInTheOtherUnicodeNormalForm(string text, string filter, TextFilterCaseSensitivity caseSensitivity)
+	{
+		Assert.IsTrue(TextFilter.IsMatch(text, filter, TextFilterType.Regex, TextFilterMatchOptions.ByWordAny, caseSensitivity));
+		Assert.IsTrue(TextFilter.IsMatch(text, filter, TextFilterType.Regex, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+	}
+
+	[TestMethod]
+	public void GlobFilterOverMixedNormalFormsReturnsWhatFuzzyReturns()
+	{
+		string[] items = [CafeNfc, CafeNfd];
+
+		CollectionAssert.AreEqual(items, TextFilter.Filter(items, "Caf\u00E9", TextFilterType.Fuzzy).ToArray());
+		CollectionAssert.AreEqual(items, TextFilter.Filter(items, "Caf\u00E9*").ToArray());
+		CollectionAssert.AreEqual(items, TextFilter.Filter(items, "Caf\u00E9", TextFilterType.Regex).ToArray());
+	}
+
+	[TestMethod]
+	public void NormalizationReturnsNfcTextAsIs()
+	{
+		const string ascii = "readme.md";
+		Assert.AreSame(ascii, TextFilter.ToNormalizationFormC(ascii));
+		Assert.AreSame(CafeNfc, TextFilter.ToNormalizationFormC(CafeNfc));
+		Assert.AreEqual(CafeNfc, TextFilter.ToNormalizationFormC(CafeNfd));
+	}
+
+	[TestMethod]
+	public void TextThatCannotBeNormalizedIsStillMatched()
+	{
+		const string loneSurrogate = "a\uD800b";
+		Assert.AreSame(loneSurrogate, TextFilter.ToNormalizationFormC(loneSurrogate));
+		Assert.IsTrue(TextFilter.IsMatch(loneSurrogate, "a*", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsTrue(TextFilter.IsMatch(loneSurrogate, "^a", TextFilterType.Regex));
+	}
+
+	private static readonly string[] PrefixedItems = ["+page.svelte", "-draft.md", "!important.txt", "^notes.md", "readme.md"];
+
+	[TestMethod]
+	[DataRow(@"\+page.svelte", "+page.svelte")]
+	[DataRow(@"\-draft.md", "-draft.md")]
+	[DataRow(@"\!important.txt", "!important.txt")]
+	[DataRow(@"\^notes.md", "^notes.md")]
+	[DataRow(@"\+page*", "+page.svelte")]
+	[DataRow(@"[+]page.svelte", "+page.svelte")]
+	public void EscapedLeadingPrefixMatchesItLiterally(string filter, string expected)
+	{
+		CollectionAssert.AreEqual(new[] { expected }, TextFilter.Filter(PrefixedItems, filter).ToArray());
+		Assert.IsTrue(TextFilter.IsMatch(expected, filter));
+	}
+
+	[TestMethod]
+	[DataRow(@"+\+page*", "+page.svelte")]
+	[DataRow(@"+\!important*", "!important.txt")]
+	public void EscapedPrefixAfterRequiredPrefixIsARequiredLiteral(string filter, string expected)
+	{
+		CollectionAssert.AreEqual(new[] { expected }, TextFilter.Filter(PrefixedItems, filter).ToArray());
+	}
+
+	[TestMethod]
+	[DataRow(@"-\-draft*", "-draft.md")]
+	[DataRow(@"!\^notes*", "^notes.md")]
+	public void EscapedPrefixAfterExcludedPrefixIsAnExcludedLiteral(string filter, string excluded)
+	{
+		CollectionAssert.AreEqual(PrefixedItems.Where(item => item != excluded).ToArray(), TextFilter.Filter(PrefixedItems, filter).ToArray());
+	}
+
+	[TestMethod]
+	public void UnescapedPrefixesStillMeanRequiredAndExcluded()
+	{
+		string[] onlyReadme = [.. PrefixedItems.Where(item => item == "readme.md")];
+		string[] allButPage = [.. PrefixedItems.Where(item => item != "+page.svelte")];
+		string[] allButReadme = [.. PrefixedItems.Where(item => item != "readme.md")];
+
+		CollectionAssert.AreEqual(onlyReadme, TextFilter.Filter(PrefixedItems, "+readme*").ToArray());
+		CollectionAssert.AreEqual(allButPage, TextFilter.Filter(PrefixedItems, "-+*").ToArray());
+		CollectionAssert.AreEqual(allButReadme, TextFilter.Filter(PrefixedItems, "!readme*").ToArray());
+		CollectionAssert.AreEqual(allButReadme, TextFilter.Filter(PrefixedItems, "^readme*").ToArray());
+	}
+
+	[TestMethod]
+	public void BackslashBeforeAnOrdinaryCharacterIsStillAPathSeparator()
+	{
+		Assert.IsTrue(TextFilter.IsMatch(@"src\main.cs", @"src\main.cs", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsTrue(TextFilter.IsMatch("src/main.cs", @"src\main.cs", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
+		Assert.IsTrue(TextFilter.IsMatch(@"\server", @"\server", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString));
 	}
 }
