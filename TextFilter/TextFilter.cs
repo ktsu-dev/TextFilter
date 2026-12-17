@@ -604,7 +604,7 @@ public static partial class TextFilter
 		}
 
 		int globStarStart = expansion.Length - 2;
-		bool isWholeSegment = globStarStart == 0 || expansion[globStarStart - 1] == MaskedPathSeparator;
+		bool isWholeSegment = globStarStart == 0 || IsMaskedPathSeparator(expansion[globStarStart - 1]);
 		return isWholeSegment ? expansion[..globStarStart] + "*" : expansion;
 	}
 
