@@ -848,7 +848,9 @@ public static partial class TextFilter
 	// CaseInsensitive, DotNet.Glob lowercases the endpoints, which would turn the mixed-case "A-z" into
 	// "a-z" (losing "_" and "["), so a mixed-case range is listed by ToGlobCharacterList instead.
 	// A range that spans "/" or "\" is listed too, so the separator in it is masked like any other
-	// literal one; left native, it would never contain the masked separator in the text.
+	// literal one; left native, it would never contain the masked separator in the text. A range
+	// that spans a mask itself is listed too: left native, it would contain every masked separator
+	// in the text ("[ア-ｚ]" matching "/").
 	private static bool IsNativeGlobRange(string content) =>
 		content.Length == 3 && content[1] == '-' && content[0] != ']' && IsNativeGlobRange(content[0], content[2]);
 
@@ -858,7 +860,8 @@ public static partial class TextFilter
 		&& !SpansPathSeparator(first, last);
 
 	private static bool SpansPathSeparator(char first, char last) =>
-		(first <= '/' && '/' <= last) || (first <= '\\' && '\\' <= last);
+		(first <= '/' && '/' <= last) || (first <= '\\' && '\\' <= last)
+		|| (first <= MaskedSlash && MaskedSlash <= last) || (first <= MaskedBackslash && MaskedBackslash <= last);
 
 	// A lone reversed letter range, such as "a-Z", matches nothing, but DotNet.Glob would fold it to "a-z"
 	// under CaseInsensitive. It is written as a reversed digit range, which case folding leaves alone.
@@ -886,14 +889,21 @@ public static partial class TextFilter
 		}
 	}
 
+	// The masks are left out of a range that merely passes over them, because after masking they stand
+	// for "/" and "\", which the range does not contain. A "/" or "\" that is a member is masked into
+	// the class anyway. A range made only of masks is kept as written, so it never becomes empty.
 	private static SortedSet<char> CollectGlobClassMembers(List<char> singles, List<(char First, char Last)> ranges)
 	{
 		SortedSet<char> members = [.. singles];
 		foreach ((char first, char last) in ranges)
 		{
+			bool onlyMasks = IsMaskedPathSeparator(first) && IsMaskedPathSeparator(last);
 			for (int member = first; member <= last; member++)
 			{
-				members.Add((char)member);
+				if (onlyMasks || !IsMaskedPathSeparator((char)member))
+				{
+					members.Add((char)member);
+				}
 			}
 		}
 
