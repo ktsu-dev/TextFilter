@@ -2,10 +2,14 @@
 
 Changes since v1.7.13:
 
+- Merge main into claude/shared-update-sdks (matt-edmondson)
+- Merge main into fix/mask-char-in-class-range-208 (matt-edmondson)
+- ci: call the shared Update SDKs workflow instead of the inline script (Claude)
 - Fix main after the glob PR merges: restore the build and align two stale tests [patch] (Claude)
 - Fix main after the glob PR merges: restore the build and align two stale tests [patch] (Claude)
 - Test the whole-segment ** with both separator masks (Claude)
 - Merge origin/main into fix/185-globstar-cap-joined-segments (Claude)
+- Merge main and fit the separator-mask range fix to #175's two masks (Claude)
 - Cap a whole-segment run of stars at ** in glob filters [patch] (#206) (matt-edmondson)
 - Match NFD text with NFC glob and regex filters, and the reverse [patch] (#199) (matt-edmondson)
 - Match blank text with a blank-text regex under ByWordAny [patch] (#195) (matt-edmondson)
@@ -15,6 +19,7 @@ Changes since v1.7.13:
 - Match a whole-string glob containing a space against the whole text [patch] (#169) (matt-edmondson)
 - Match a mixed-case glob range the same under both case sensitivities [patch] (#168) (matt-edmondson)
 - Match an unclosed glob bracket literally [patch] (#165) (matt-edmondson)
+- Keep a glob class range that passes over the separator mask from matching / and \ (Claude)
 - Let a backslash make a leading +, -, ! or ^ literal in a glob token [patch] (#200) (matt-edmondson)
 - Match a glob ** joined to other characters like a single * [patch] (#203) (matt-edmondson)
 - Merge origin/main (Claude)
