@@ -2,6 +2,9 @@
 
 Changes since v1.7.13:
 
+- Share the literal ] escape between closed and unclosed glob classes (Claude)
+- Keep an escaped +/- prefix literal in a whole-string glob with a space [patch] (Claude)
+- Match a glob [] as the two literal brackets [patch] (Claude)
 - Merge main into claude/shared-update-sdks (matt-edmondson)
 - Merge main into fix/mask-char-in-class-range-208 (matt-edmondson)
 - ci: call the shared Update SDKs workflow instead of the inline script (Claude)
