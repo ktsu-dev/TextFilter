@@ -756,12 +756,7 @@ public static partial class TextFilter
 				// A "]" straight after the "[" is why it is unclosed ("int[]"), and is a literal too. Passed
 				// through, DotNet.Glob would read it as one more member of the "[[]" just written, so "int[]"
 				// would match "int[" and "int]" but not itself. It is written as "[]]", as after a class.
-				while (index < token.Length && token[index] == ']')
-				{
-					results.ForEach(result => result.Append("[]]"));
-					index++;
-				}
-
+				index = AppendLiteralClosingBrackets(token, index, results);
 				continue;
 			}
 
@@ -779,15 +774,23 @@ public static partial class TextFilter
 			// DotNet.Glob reads a "]" straight after a class as one more member of it, so "[a]]" would
 			// match "a" and not "a]". Each such "]" is written as the one-member class "[]]", which it
 			// reads as the literal the pattern means.
-			while (index < token.Length && token[index] == ']')
-			{
-				results.ForEach(result => result.Append("[]]"));
-				index++;
-			}
+			index = AppendLiteralClosingBrackets(token, index, results);
 		}
 
 		string tail = token[index..];
 		return [.. results.Select(result => result.Append(tail).ToString())];
+	}
+
+	// Writes each "]" from index onward as the one-member class "[]]", and returns the index after them.
+	private static int AppendLiteralClosingBrackets(string token, int index, List<StringBuilder> results)
+	{
+		while (index < token.Length && token[index] == ']')
+		{
+			results.ForEach(result => result.Append("[]]"));
+			index++;
+		}
+
+		return index;
 	}
 
 	// Returns the pieces a class is matched as, any of which may match, at most maxPieces of them; or
