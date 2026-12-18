@@ -334,6 +334,25 @@ public static partial class TextFilter
 
 	private const char GlobPrefixEscape = '\\';
 
+	// Applies UnescapeLeadingPrefix to every whitespace-delimited token of a filter, keeping the
+	// whitespace between them as written.
+	private static string UnescapeLeadingPrefixes(string filter)
+	{
+		StringBuilder result = new(filter.Length);
+		for (int i = 0; i < filter.Length; i++)
+		{
+			bool startsToken = i == 0 || char.IsWhiteSpace(filter[i - 1]);
+			if (startsToken && filter[i] == GlobPrefixEscape && i + 1 < filter.Length && IsTokenPrefix(filter[i + 1]))
+			{
+				continue;
+			}
+
+			result.Append(filter[i]);
+		}
+
+		return result.ToString();
+	}
+
 	private static bool IsTokenPrefix(char c) => ExcludedTokenPrefixes.Contains(c) || RequiredTokenPrefixes.Contains(c);
 
 	/// <summary>
@@ -370,7 +389,9 @@ public static partial class TextFilter
 		// The filter is split on whitespace, so under ByWholeString no single token can equal a text that
 		// contains a space ("my file.txt"). With only plain tokens, try the whole filter as one glob first;
 		// the per-token pass below still runs, so "*.jpg *.png" keeps matching "a.png" (#113).
-		string wholeFilter = filter.Trim();
+		// Each token's prefix escape is removed here too, as ExtractGlobFilterTokens does, or "\+my page"
+		// would keep its backslash as a literal separator and never match "+my page" (#216).
+		string wholeFilter = UnescapeLeadingPrefixes(filter.Trim());
 		if (textFilterMatchOptions is TextFilterMatchOptions.ByWholeString
 			&& filterTokens.Count == 1
 			&& filterTokens.ContainsKey(TextFilterTokenType.Optional)
