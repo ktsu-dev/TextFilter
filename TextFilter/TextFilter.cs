@@ -752,6 +752,16 @@ public static partial class TextFilter
 				string unclosedLiteral = token[index..open];
 				results.ForEach(result => result.Append(unclosedLiteral).Append("[[]"));
 				index = open + 1;
+
+				// A "]" straight after the "[" is why it is unclosed ("int[]"), and is a literal too. Passed
+				// through, DotNet.Glob would read it as one more member of the "[[]" just written, so "int[]"
+				// would match "int[" and "int]" but not itself. It is written as "[]]", as after a class.
+				while (index < token.Length && token[index] == ']')
+				{
+					results.ForEach(result => result.Append("[]]"));
+					index++;
+				}
+
 				continue;
 			}
 

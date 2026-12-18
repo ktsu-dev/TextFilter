@@ -1332,6 +1332,45 @@ public class TextFilterTests
 	}
 
 	[TestMethod]
+	[DataRow("int[]", "int[[][]]")]
+	[DataRow("a[]b", "a[[][]]b")]
+	[DataRow("*[]", "*[[][]]")]
+	[DataRow("[]*", "[[][]]*")]
+	public void ExpandGlobClassesWritesTheBracketAfterAnUnclosedBracketAsItsOwnClass(string token, string expected) =>
+		CollectionAssert.AreEqual(new[] { expected }, TextFilter.ExpandGlobClasses(token)?.ToArray());
+
+	[TestMethod]
+	public void GlobWithAnEmptyBracketPairMatchesBothBracketsLiterally()
+	{
+		// "[]" is an unclosed "[", since a "]" straight after "[" would be a member, followed by a literal
+		// "]". The "]" used to be passed through after the "[[]" written for the "[", so DotNet.Glob read it
+		// as one more member of that class and "int[]" meant "int" then "[" or "]" (#215).
+		foreach (TextFilterCaseSensitivity caseSensitivity in new[] { TextFilterCaseSensitivity.CaseSensitive, TextFilterCaseSensitivity.CaseInsensitive })
+		{
+			foreach (TextFilterMatchOptions options in new[] { TextFilterMatchOptions.ByWordAny, TextFilterMatchOptions.ByWholeString })
+			{
+				Assert.IsTrue(TextFilter.IsMatch("int[]", "int[]", TextFilterType.Glob, options, caseSensitivity), $"int[] should match int[] ({options}, {caseSensitivity})");
+				Assert.IsFalse(TextFilter.IsMatch("int[", "int[]", TextFilterType.Glob, options, caseSensitivity), $"int[] should not match int[ ({options}, {caseSensitivity})");
+				Assert.IsFalse(TextFilter.IsMatch("int]", "int[]", TextFilterType.Glob, options, caseSensitivity), $"int[] should not match int] ({options}, {caseSensitivity})");
+			}
+
+			List<string> items = ["a[]b", "a]b", "a[b", "ab"];
+			CollectionAssert.AreEqual(
+				new List<string> { "a[]b" },
+				TextFilter.Filter(items, "a[]b", TextFilterType.Glob, TextFilterMatchOptions.ByWordAny, caseSensitivity).ToList());
+
+			List<string> names = ["x[]", "x]", "x[", "x"];
+			CollectionAssert.AreEqual(
+				new List<string> { "x]", "x[", "x" },
+				TextFilter.Filter(names, "-*[]", TextFilterType.Glob, TextFilterMatchOptions.ByWordAny, caseSensitivity).ToList());
+		}
+
+		CollectionAssert.AreEqual(
+			new List<string> { "int[]" },
+			TextFilter.Filter(["int[]", "int]", "int[", "int"], "int[]").ToList());
+	}
+
+	[TestMethod]
 	public void FilterWithAClassFollowedByALiteralBracketKeepsAndExcludesTheRightItems()
 	{
 		List<string> items = ["items[3]", "items[3", "notes.txt"];
