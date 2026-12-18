@@ -2114,6 +2114,34 @@ public class TextFilterTests
 	}
 
 	[TestMethod]
+	[DataRow(@"\+my page", "+my page")]
+	[DataRow(@"\-my page", "-my page")]
+	[DataRow(@"\!my page", "!my page")]
+	[DataRow(@"\^my page", "^my page")]
+	[DataRow(@"my \+page", "my +page")]
+	[DataRow(@"\+my  \-page*", "+my  -page.md")]
+	public void EscapedLeadingPrefixMatchesItLiterallyInAWholeStringFilterWithASpace(string filter, string expected)
+	{
+		// The whole-filter glob tried under ByWholeString kept the backslash, which it read as a
+		// separator, so an escaped prefix stopped working once the filter had a space in it (#216).
+		foreach (TextFilterCaseSensitivity caseSensitivity in new[] { TextFilterCaseSensitivity.CaseSensitive, TextFilterCaseSensitivity.CaseInsensitive })
+		{
+			Assert.IsTrue(TextFilter.IsMatch(expected, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity), $"{filter} should match {expected} ({caseSensitivity})");
+		}
+
+		string[] items = ["+my page", "-my page", "!my page", "^my page", "my +page", "+my  -page.md", "my page"];
+		CollectionAssert.AreEqual(new[] { expected }, TextFilter.Filter(items, filter, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString).ToArray());
+	}
+
+	[TestMethod]
+	public void UnescapedPrefixesInAWholeStringFilterWithASpaceStillMeanRequiredAndExcluded()
+	{
+		string[] items = ["my page", "my", "page", "+my page"];
+		CollectionAssert.AreEqual(new List<string> { "my" }, TextFilter.Filter(items, "+my -page", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString).ToList());
+		CollectionAssert.AreEqual(new List<string> { "my page", "my", "+my page" }, TextFilter.Filter(items, "-page", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString).ToList());
+	}
+
+	[TestMethod]
 	public void UnescapedPrefixesStillMeanRequiredAndExcluded()
 	{
 		string[] onlyReadme = [.. PrefixedItems.Where(item => item == "readme.md")];
