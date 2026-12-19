@@ -59,10 +59,12 @@ public class GlobBacktrackingTests
 		string[] pieces = ["a", "b", "A", "B", "1", "-", ".", "?", "*", "[ab]", "[!a]", "[a-c]", "[!B-C]", "[0-5]", "[!1-2]", "ab", "Ba"];
 		const string textAlphabet = "abAB1-.c3";
 		Random random = new(131);
+		StringBuilder pattern = new();
+		StringBuilder text = new();
 
 		for (int i = 0; i < 20000; i++)
 		{
-			StringBuilder pattern = new();
+			pattern.Clear();
 			int pieceCount = random.Next(1, 7);
 			for (int p = 0; p < pieceCount; p++)
 			{
@@ -77,7 +79,7 @@ public class GlobBacktrackingTests
 				pattern.Append(piece);
 			}
 
-			StringBuilder text = new();
+			text.Clear();
 			int textLength = random.Next(0, 9);
 			for (int c = 0; c < textLength; c++)
 			{
