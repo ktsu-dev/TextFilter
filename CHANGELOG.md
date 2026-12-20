@@ -2,6 +2,8 @@
 
 Changes since v1.7.13:
 
+- Reuse the random test's StringBuilders across iterations (Claude)
+- Match globs in time linear in the pattern times the text [patch] (Claude)
 - Share the literal ] escape between closed and unclosed glob classes (Claude)
 - Keep an escaped +/- prefix literal in a whole-string glob with a space [patch] (Claude)
 - Match a glob [] as the two literal brackets [patch] (Claude)
