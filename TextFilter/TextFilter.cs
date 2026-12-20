@@ -84,7 +84,7 @@ public static partial class TextFilter
 	private static HashSet<char> RequiredTokenPrefixes { get; } = ['+'];
 	private static ConcurrentDictionary<string, Regex> RegexCache { get; } = [];
 	// A null entry records a token that could not be parsed, so the parse is not retried on every keystroke.
-	private static ConcurrentDictionary<string, Glob[]?> GlobCache { get; } = [];
+	private static ConcurrentDictionary<string, LinearGlobMatcher[]?> GlobCache { get; } = [];
 
 	// Filter patterns are caller-supplied, and in the keystroke-driven filter box this library exists
 	// for, every prefix of what the user types becomes its own key. Unbounded, the caches therefore
@@ -396,7 +396,7 @@ public static partial class TextFilter
 			&& filterTokens.Count == 1
 			&& filterTokens.ContainsKey(TextFilterTokenType.Optional)
 			&& wholeFilter.Any(char.IsWhiteSpace)
-			&& ResolveGlob(wholeFilter, caseSensitivity) is Glob[] wholeFilterGlobs
+			&& ResolveGlob(wholeFilter, caseSensitivity) is LinearGlobMatcher[] wholeFilterGlobs
 			&& IsGlobMatch(wholeFilterGlobs, text))
 		{
 			return true;
@@ -419,7 +419,7 @@ public static partial class TextFilter
 
 		// An unparseable excluded token is skipped rather than treated as match-anything, which here
 		// would exclude every item while the user is still typing the token.
-		bool anyExcludedMatches = excludedTokens.Any(filterToken => ResolveGlob(filterToken, caseSensitivity) is Glob[] globs && textTokens.Any(token => IsGlobMatch(globs, token)));
+		bool anyExcludedMatches = excludedTokens.Any(filterToken => ResolveGlob(filterToken, caseSensitivity) is LinearGlobMatcher[] globs && textTokens.Any(token => IsGlobMatch(globs, token)));
 
 		if (anyExcludedMatches)
 		{
@@ -468,7 +468,7 @@ public static partial class TextFilter
 		Ensure.NotNull(filterToken);
 		Ensure.NotNull(textTokens);
 
-		Glob[]? globs = ResolveGlob(filterToken, caseSensitivity);
+		LinearGlobMatcher[]? globs = ResolveGlob(filterToken, caseSensitivity);
 
 		return globs is null || textTokens.Any(token => IsGlobMatch(globs, token));
 	}
@@ -485,7 +485,7 @@ public static partial class TextFilter
 		Ensure.NotNull(filterToken);
 		Ensure.NotNull(textTokens);
 
-		Glob[]? globs = ResolveGlob(filterToken, caseSensitivity);
+		LinearGlobMatcher[]? globs = ResolveGlob(filterToken, caseSensitivity);
 
 		return globs is null || textTokens.All(token => IsGlobMatch(globs, token));
 	}
@@ -519,7 +519,7 @@ public static partial class TextFilter
 		}
 	}
 
-	private static bool IsGlobMatch(Glob[] globs, string textToken)
+	private static bool IsGlobMatch(LinearGlobMatcher[] globs, string textToken)
 	{
 		string maskedText = MaskPathSeparators(ToNormalizationFormC(textToken));
 		return globs.Any(glob => glob.IsMatch(maskedText));
@@ -986,13 +986,13 @@ public static partial class TextFilter
 	}
 
 	// Returns null for a token that cannot be parsed, so each caller can decide what ignoring it means.
-	private static Glob[]? ResolveGlob(string filterToken, TextFilterCaseSensitivity caseSensitivity)
+	private static LinearGlobMatcher[]? ResolveGlob(string filterToken, TextFilterCaseSensitivity caseSensitivity)
 	{
 		// Normalized before the cache key is taken, so the NFC and NFD spellings of one filter share an entry.
 		filterToken = ToNormalizationFormC(filterToken);
 		string cacheKey = CacheKey(filterToken, caseSensitivity);
 
-		if (!GlobCache.TryGetValue(cacheKey, out Glob[]? globs))
+		if (!GlobCache.TryGetValue(cacheKey, out LinearGlobMatcher[]? globs))
 		{
 			try
 			{
@@ -1001,13 +1001,16 @@ public static partial class TextFilter
 				// Glob.Parse throws on an empty pattern, which would mark the whole token unparseable and
 				// discard the valid expansions with it. An empty pattern could only match empty text, which
 				// never reaches the matcher, so drop it; a token with nothing left is still unparseable.
-				Glob[]? parsed = expandedTokens is null ? null : [.. expandedTokens
+				// Each pattern is matched by LinearGlobMatcher rather than Glob.IsMatch, whose recursive
+				// backtracking over "*" is exponential in the number of stars (ktsu-dev/TextFilter#131).
+				GlobOptions options = caseSensitivity is TextFilterCaseSensitivity.CaseInsensitive
+					? CaseInsensitiveGlobOptions
+					: CaseSensitiveGlobOptions;
+				LinearGlobMatcher[]? parsed = expandedTokens is null ? null : [.. expandedTokens
 					.SelectMany(expandedToken => ExpandGlobStarSegments(MaskPathSeparators(CollapseJoinedGlobStars(expandedToken))))
 					.Distinct(StringComparer.Ordinal)
 					.Where(pattern => pattern.Length != 0)
-					.Select(pattern => caseSensitivity is TextFilterCaseSensitivity.CaseInsensitive
-						? Glob.Parse(pattern, CaseInsensitiveGlobOptions)
-						: Glob.Parse(pattern, CaseSensitiveGlobOptions))];
+					.Select(pattern => LinearGlobMatcher.Create(Glob.Parse(pattern, options), options))];
 				globs = parsed is { Length: > 0 } ? parsed : null;
 			}
 			catch (Exception ex) when (ex is not OutOfMemoryException)
