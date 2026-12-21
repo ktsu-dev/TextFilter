@@ -739,13 +739,16 @@ public static partial class TextFilter
 	// any of them does. A negated class cannot be split that way, since it must miss every piece at once,
 	// so it is listed in full however long it is, as is a class whose split would give the token more than
 	// MaxGlobClassAlternatives alternatives.
-	// Returns the token's alternatives, or null for a class that has no members at all because every
-	// range is reversed.
+	// A class with no members at all, because every range in it is reversed, is written as the reversed
+	// digit range "[9-0]", which DotNet.Glob matches against nothing ("[!9-0]", negated, matches any one
+	// character). It used to make the token unparseable, so it was dropped like half-typed input and the
+	// filter showed every item (#173).
+	// Returns the token's alternatives.
 	private const int MaxGlobClassMembers = 4096;
 
 	private const int MaxGlobClassAlternatives = 16;
 
-	internal static IReadOnlyList<string>? ExpandGlobClasses(string token)
+	internal static IReadOnlyList<string> ExpandGlobClasses(string token)
 	{
 		if (!token.Contains('['))
 		{
@@ -782,12 +785,7 @@ public static partial class TextFilter
 			}
 
 			string content = token[contentStart..close];
-			List<string>? rewritten = RewriteGlobClass(content, negated, MaxGlobClassAlternatives / results.Count);
-			if (rewritten is null)
-			{
-				return null;
-			}
-
+			List<string> rewritten = RewriteGlobClass(content, negated, MaxGlobClassAlternatives / results.Count);
 			string literal = token[index..open];
 			results = [.. results.SelectMany(result => rewritten.Select(piece => new StringBuilder(result.ToString()).Append(literal).Append(piece)))];
 			index = close + 1;
@@ -814,9 +812,8 @@ public static partial class TextFilter
 		return index;
 	}
 
-	// Returns the pieces a class is matched as, any of which may match, at most maxPieces of them; or
-	// null if the class has no members.
-	private static List<string>? RewriteGlobClass(string content, bool negated, int maxPieces)
+	// Returns the pieces a class is matched as, any of which may match, at most maxPieces of them.
+	private static List<string> RewriteGlobClass(string content, bool negated, int maxPieces)
 	{
 		if (!content.Contains('-') || IsNativeGlobRange(content))
 		{
@@ -825,7 +822,7 @@ public static partial class TextFilter
 
 		if (IsReversedLetterRange(content))
 		{
-			return [negated ? "[!9-0]" : "[9-0]"];
+			return [EmptyGlobClass(negated)];
 		}
 
 		List<char> singles = [];
@@ -838,8 +835,11 @@ public static partial class TextFilter
 			return pieces;
 		}
 
-		return ToGlobCharacterList(CollectGlobClassMembers(singles, ranges), negated) is string list ? [list] : null;
+		return [ToGlobCharacterList(CollectGlobClassMembers(singles, ranges), negated) ?? EmptyGlobClass(negated)];
 	}
+
+	// A class with no members, written as a reversed digit range, which case folding leaves alone.
+	private static string EmptyGlobClass(bool negated) => negated ? "[!9-0]" : "[9-0]";
 
 	// Splits a large non-negated class into a piece per native range plus one listed piece for the rest,
 	// or returns null if that gives more than maxPieces pieces.
@@ -996,7 +996,7 @@ public static partial class TextFilter
 		{
 			try
 			{
-				IReadOnlyList<string>? expandedTokens = ExpandGlobClasses(filterToken);
+				IReadOnlyList<string> expandedTokens = ExpandGlobClasses(filterToken);
 				// A token made only of "**/" segments expands to the empty string as well as to "*/".
 				// Glob.Parse throws on an empty pattern, which would mark the whole token unparseable and
 				// discard the valid expansions with it. An empty pattern could only match empty text, which
@@ -1006,7 +1006,7 @@ public static partial class TextFilter
 				GlobOptions options = caseSensitivity is TextFilterCaseSensitivity.CaseInsensitive
 					? CaseInsensitiveGlobOptions
 					: CaseSensitiveGlobOptions;
-				LinearGlobMatcher[]? parsed = expandedTokens is null ? null : [.. expandedTokens
+				LinearGlobMatcher[] parsed = [.. expandedTokens
 					.SelectMany(expandedToken => ExpandGlobStarSegments(MaskPathSeparators(CollapseJoinedGlobStars(expandedToken))))
 					.Distinct(StringComparer.Ordinal)
 					.Where(pattern => pattern.Length != 0)
