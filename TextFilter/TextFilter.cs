@@ -495,8 +495,12 @@ public static partial class TextFilter
 	// characters in the pattern and in the text before DotNet.Glob sees either. Each separator gets
 	// its own character: sharing one would make them interchangeable, so "1/2" would also match
 	// "1\2", and excluding URLs with "-*/*" would hide every Windows path too.
-	private const char MaskedSlash = '\uE000';
-	private const char MaskedBackslash = '\uE001';
+	// The masks are Unicode noncharacters, which are reserved for internal use and never appear in
+	// interchanged text. They used to be U+E000 and U+E001, the first private-use code points, which
+	// icon fonts fill with glyphs, so an icon in an item label was read as a separator: "a" plus
+	// U+E000 matched "a/" (#194).
+	private const char MaskedSlash = '\uFDD0';
+	private const char MaskedBackslash = '\uFDD1';
 
 	private static string MaskPathSeparators(string value) =>
 		value.Replace('/', MaskedSlash).Replace('\\', MaskedBackslash);
