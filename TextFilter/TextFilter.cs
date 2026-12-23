@@ -519,9 +519,10 @@ public static partial class TextFilter
 		}
 	}
 
+	// Every matcher resolved from one filter token shares the token's supplementary character map.
 	private static bool IsGlobMatch(LinearGlobMatcher[] globs, string textToken)
 	{
-		string maskedText = MaskPathSeparators(ToNormalizationFormC(textToken));
+		string maskedText = globs[0].SupplementaryCharacters.Apply(MaskPathSeparators(ToNormalizationFormC(textToken)));
 		return globs.Any(glob => glob.IsMatch(maskedText));
 	}
 
@@ -996,7 +997,10 @@ public static partial class TextFilter
 		{
 			try
 			{
-				IReadOnlyList<string>? expandedTokens = ExpandGlobClasses(filterToken);
+				// Each supplementary character becomes one code unit first, so "?" and a class member
+				// each stand for the whole character rather than half a surrogate pair (#176).
+				SupplementaryCharacterMap supplementaryCharacters = SupplementaryCharacterMap.Create(filterToken);
+				IReadOnlyList<string>? expandedTokens = ExpandGlobClasses(supplementaryCharacters.Apply(filterToken));
 				// A token made only of "**/" segments expands to the empty string as well as to "*/".
 				// Glob.Parse throws on an empty pattern, which would mark the whole token unparseable and
 				// discard the valid expansions with it. An empty pattern could only match empty text, which
@@ -1010,7 +1014,7 @@ public static partial class TextFilter
 					.SelectMany(expandedToken => ExpandGlobStarSegments(MaskPathSeparators(CollapseJoinedGlobStars(expandedToken))))
 					.Distinct(StringComparer.Ordinal)
 					.Where(pattern => pattern.Length != 0)
-					.Select(pattern => LinearGlobMatcher.Create(Glob.Parse(pattern, options), options))];
+					.Select(pattern => LinearGlobMatcher.Create(Glob.Parse(pattern, options), options, supplementaryCharacters))];
 				globs = parsed is { Length: > 0 } ? parsed : null;
 			}
 			catch (Exception ex) when (ex is not OutOfMemoryException)
