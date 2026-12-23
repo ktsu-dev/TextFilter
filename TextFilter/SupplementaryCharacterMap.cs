@@ -48,13 +48,17 @@ internal sealed class SupplementaryCharacterMap
 	internal static SupplementaryCharacterMap Create(string pattern)
 	{
 		SortedSet<int> codePoints = [];
-		for (int index = 0; index < pattern.Length; index++)
+		int index = 0;
+		while (index < pattern.Length)
 		{
 			if (char.IsSurrogatePair(pattern, index))
 			{
 				codePoints.Add(char.ConvertToUtf32(pattern, index));
-				index++;
+				index += 2;
+				continue;
 			}
+
+			index++;
 		}
 
 		if (codePoints.Count == 0)
@@ -91,16 +95,18 @@ internal sealed class SupplementaryCharacterMap
 
 		StringBuilder result = new(value.Length);
 		result.Append(value, 0, first);
-		for (int index = first; index < value.Length; index++)
+		int index = first;
+		while (index < value.Length)
 		{
 			if (char.IsSurrogatePair(value, index))
 			{
 				result.Append(standIns.TryGetValue(char.ConvertToUtf32(value, index), out char standIn) ? standIn : UnnamedStandIn);
-				index++;
+				index += 2;
 				continue;
 			}
 
 			result.Append(value[index]);
+			index++;
 		}
 
 		return result.ToString();
