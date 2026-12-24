@@ -1107,9 +1107,39 @@ public class TextFilterTests
 		CollectionAssert.AreEqual(new[] { expected }, TextFilter.ExpandGlobClasses(token)?.ToArray());
 
 	[TestMethod]
-	[DataRow("[#-!]")]
-	public void ExpandGlobClassesRejectsClassesThatCannotBeListed(string token) =>
-		Assert.IsNull(TextFilter.ExpandGlobClasses(token));
+	[DataRow("[#-!]", "[9-0]")]
+	[DataRow("x[%-!?-!]", "x[9-0]")]
+	[DataRow("[!#-!]", "[!9-0]")]
+	public void ExpandGlobClassesWritesAClassWithNoMembersAsAnEmptyNativeRange(string token, string expected) =>
+		CollectionAssert.AreEqual(new[] { expected }, TextFilter.ExpandGlobClasses(token)?.ToArray());
+
+	[TestMethod]
+	[DataRow(TextFilterCaseSensitivity.CaseSensitive)]
+	[DataRow(TextFilterCaseSensitivity.CaseInsensitive)]
+	public void GlobClassWithOnlyReversedRangesMatchesNothing(TextFilterCaseSensitivity caseSensitivity)
+	{
+		// A class whose every range is reversed has no members. It was treated as unparseable, half-typed
+		// input and dropped, so the filter showed every item, while the letter or digit form ("[9-0]")
+		// showed none (#173).
+		string[] items = ["alpha.cs", "beta.txt", "gamma.md", "file%", "file!"];
+		foreach (string filter in new[] { "file[%-!]", "file[9-0]", "*[%-!]*" })
+		{
+			Assert.IsEmpty(TextFilter.Filter(items, filter, TextFilterType.Glob, caseSensitivity: caseSensitivity).ToList(), filter);
+		}
+
+		Assert.IsFalse(TextFilter.IsMatch("hello", "x[?-!]", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+		Assert.IsFalse(TextFilter.IsMatch("x?", "x[?-!]", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+		Assert.IsFalse(TextFilter.IsMatch("hello", "x[?-!]", TextFilterType.Glob, TextFilterMatchOptions.ByWordAny, caseSensitivity));
+
+		// Negated, it matches any one character, as "[!9-0]" does.
+		foreach (string text in new[] { "x?", "xa", "x/", "x\\" })
+		{
+			Assert.IsTrue(TextFilter.IsMatch(text, "x[!?-!]", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity), text);
+		}
+
+		Assert.IsFalse(TextFilter.IsMatch("x", "x[!?-!]", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+		Assert.IsFalse(TextFilter.IsMatch("hello", "x[^A-\uFFFF]y", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+	}
 
 	[TestMethod]
 	[DataRow("[가-힣a-z]*", new[] { "[가-힣]*", "[a-z]*" })]
@@ -1284,7 +1314,7 @@ public class TextFilterTests
 	[DataRow("x/", "x[!-0]", true)]
 	public void GlobClassRangeSpanningTheSeparatorMaskDoesNotMatchSeparators(string text, string pattern, bool expected)
 	{
-		// "/" and "\" are masked to U+E000 and U+E001 before DotNet.Glob sees them, so a range that passes over them
+		// "/" and "\" are masked to U+FDD0 and U+FDD1 before DotNet.Glob sees them, so a range that passes over them
 		// without containing "/" or "\" must not be read as containing them (#208). A range that does
 		// contain "/" still matches it.
 		foreach (TextFilterCaseSensitivity caseSensitivity in Enum.GetValues<TextFilterCaseSensitivity>())
@@ -1786,6 +1816,38 @@ public class TextFilterTests
 		// Wildcards still cross either separator (#114).
 		Assert.IsTrue(TextFilter.IsMatch("a/b\\c", "a*c", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
 		Assert.IsTrue(TextFilter.IsMatch("a\\b", "a?b", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+	}
+
+	[TestMethod]
+	[DataRow(TextFilterCaseSensitivity.CaseSensitive)]
+	[DataRow(TextFilterCaseSensitivity.CaseInsensitive)]
+	public void GlobDoesNotReadPrivateUseCharactersAsSeparators(TextFilterCaseSensitivity caseSensitivity)
+	{
+		// The separators used to be masked to U+E000 and U+E001, which icon fonts use for glyphs, so
+		// such a glyph in an item was read as a masked "/" or "\" (#194).
+		foreach (char glyph in "\uE000\uE001")
+		{
+			string glyphText = $"a{glyph}";
+			Assert.IsFalse(TextFilter.IsMatch("a", "a/", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+			Assert.IsFalse(TextFilter.IsMatch(glyphText, "a/", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+			Assert.IsFalse(TextFilter.IsMatch(glyphText, "a\\", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+			Assert.IsFalse(TextFilter.IsMatch($"x{glyph}y", "*/*", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+			Assert.IsFalse(TextFilter.IsMatch($"x{glyph}y", "**/y", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+			CollectionAssert.AreEqual(
+				new List<string> { $"x{glyph}y", "plain" },
+				TextFilter.Filter([$"x{glyph}y", "http://x", "plain"], "-*/*", TextFilterType.Glob, caseSensitivity: caseSensitivity).ToList());
+
+			// The glyph still matches itself, ?, * and a class or range that holds it.
+			Assert.IsTrue(TextFilter.IsMatch(glyphText, glyphText, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+			Assert.IsTrue(TextFilter.IsMatch(glyphText, "a?", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+			Assert.IsTrue(TextFilter.IsMatch($"x{glyph}y", "x*y", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+			Assert.IsTrue(TextFilter.IsMatch(glyphText, $"a[{glyph}]", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+			Assert.IsTrue(TextFilter.IsMatch(glyphText, "a[\uE000-\uE00F]", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+		}
+
+		Assert.IsTrue(TextFilter.IsMatch("a", "a", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+		Assert.IsFalse(TextFilter.IsMatch("a/", "a\uE000", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
+		Assert.IsFalse(TextFilter.IsMatch("a/", "a[\uE000-\uE00F]", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity));
 	}
 
 	[TestMethod]

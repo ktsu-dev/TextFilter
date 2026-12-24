@@ -188,6 +188,12 @@ public static partial class TextFilter
 		Ensure.NotNull(keySelector);
 		Ensure.NotNull(filter);
 
+		// A glob filter is the same for every item, so it is parsed once here rather than once per item (#190).
+		if (filterType is TextFilterType.Glob && !string.IsNullOrWhiteSpace(filter))
+		{
+			return FilterGlob(items, keySelector, filter, textFilterMatchOptions, caseSensitivity);
+		}
+
 		IEnumerable<(TItem item, bool isMatch, int score)> matches = items.Select(item =>
 		{
 			bool isMatch = IsMatch(keySelector(item), filter, out int score, filterType, textFilterMatchOptions, caseSensitivity);
@@ -204,6 +210,23 @@ public static partial class TextFilter
 		}
 
 		return matches.Select(t => t.item);
+	}
+
+	// Compiles the filter when enumeration starts, as the per-item path parsed it on the first item, and streams
+	// the matches, so Take(n) or First() stops as soon as it has enough.
+	private static IEnumerable<TItem> FilterGlob<TItem>(IEnumerable<TItem> items, Func<TItem, string> keySelector, string filter, TextFilterMatchOptions textFilterMatchOptions, TextFilterCaseSensitivity caseSensitivity)
+	{
+		CompiledGlobFilter? compiled = null;
+		foreach (TItem item in items)
+		{
+			string text = keySelector(item);
+			Ensure.NotNull(text);
+			compiled ??= CompiledGlobFilter.Compile(filter, textFilterMatchOptions, caseSensitivity);
+			if (compiled.Matches(text))
+			{
+				yield return item;
+			}
+		}
 	}
 
 	/// <summary>
@@ -378,82 +401,7 @@ public static partial class TextFilter
 		Ensure.NotNull(text);
 		Ensure.NotNull(filter);
 
-		Dictionary<TextFilterTokenType, HashSet<string>> filterTokens = ExtractGlobFilterTokens(filter);
-		HashSet<string> textTokens = ExtractTextTokens(text, textFilterMatchOptions);
-
-		if (filterTokens.Count == 0)
-		{
-			return true; // empty filter matches all text
-		}
-
-		// The filter is split on whitespace, so under ByWholeString no single token can equal a text that
-		// contains a space ("my file.txt"). With only plain tokens, try the whole filter as one glob first;
-		// the per-token pass below still runs, so "*.jpg *.png" keeps matching "a.png" (#113).
-		// Each token's prefix escape is removed here too, as ExtractGlobFilterTokens does, or "\+my page"
-		// would keep its backslash as a literal separator and never match "+my page" (#216).
-		string wholeFilter = UnescapeLeadingPrefixes(filter.Trim());
-		if (textFilterMatchOptions is TextFilterMatchOptions.ByWholeString
-			&& filterTokens.Count == 1
-			&& filterTokens.ContainsKey(TextFilterTokenType.Optional)
-			&& wholeFilter.Any(char.IsWhiteSpace)
-			&& ResolveGlob(wholeFilter, caseSensitivity) is LinearGlobMatcher[] wholeFilterGlobs
-			&& IsGlobMatch(wholeFilterGlobs, text))
-		{
-			return true;
-		}
-
-		if (!filterTokens.TryGetValue(TextFilterTokenType.Excluded, out HashSet<string>? excludedTokens))
-		{
-			excludedTokens = [];
-		}
-
-		if (!filterTokens.TryGetValue(TextFilterTokenType.Required, out HashSet<string>? requiredTokens))
-		{
-			requiredTokens = [];
-		}
-
-		if (!filterTokens.TryGetValue(TextFilterTokenType.Optional, out HashSet<string>? optionalTokens))
-		{
-			optionalTokens = [];
-		}
-
-		// An unparseable excluded token is skipped rather than treated as match-anything, which here
-		// would exclude every item while the user is still typing the token.
-		bool anyExcludedMatches = excludedTokens.Any(filterToken => ResolveGlob(filterToken, caseSensitivity) is LinearGlobMatcher[] globs && textTokens.Any(token => IsGlobMatch(globs, token)));
-
-		if (anyExcludedMatches)
-		{
-			return false; // text contains an excluded token
-		}
-
-		Func<IEnumerable<string>, Func<string, bool>, bool> optionalMatchFunc = textFilterMatchOptions is TextFilterMatchOptions.ByWordAll
-			? Enumerable.All
-			: Enumerable.Any;
-
-		// An unparseable optional token is dropped before Any/All is applied. Left in, it would count
-		// as a match, which under Any lets every item through while the user is still typing a second
-		// token ("*.cs file[0-"). With none left, no optional constraint applies, as for one bad token.
-		List<string> parseableOptionalTokens = [.. optionalTokens.Where(filterToken => ResolveGlob(filterToken, caseSensitivity) is not null)];
-
-		bool anyOptionalMatches = optionalMatchFunc(parseableOptionalTokens, filterToken => AnyTokenMatchesGlobFilter(filterToken, textTokens, caseSensitivity));
-
-		if (parseableOptionalTokens.Count != 0 && !anyOptionalMatches)
-		{
-			return false; // optional tokens were set but text does not contain any optional tokens
-		}
-
-		// A required token asks whether it appears among the text's words, which is the same
-		// question the excluded tokens above ask, so it uses the same function under every match
-		// option. Matching it with AllTokensMatchGlobFilter under ByWordAll would instead demand
-		// that every word in the text match the one required token, which no multi-word text can do.
-		bool allRequiredMatches = requiredTokens.All(filterToken => AnyTokenMatchesGlobFilter(filterToken, textTokens, caseSensitivity));
-
-		if (!allRequiredMatches)
-		{
-			return false; // text does not contain all required tokens
-		}
-
-		return true;
+		return CompiledGlobFilter.Compile(filter, textFilterMatchOptions, caseSensitivity).Matches(text);
 	}
 
 	/// <summary>
@@ -495,8 +443,12 @@ public static partial class TextFilter
 	// characters in the pattern and in the text before DotNet.Glob sees either. Each separator gets
 	// its own character: sharing one would make them interchangeable, so "1/2" would also match
 	// "1\2", and excluding URLs with "-*/*" would hide every Windows path too.
-	private const char MaskedSlash = '\uE000';
-	private const char MaskedBackslash = '\uE001';
+	// The masks are Unicode noncharacters, which are reserved for internal use and never appear in
+	// interchanged text. They used to be U+E000 and U+E001, the first private-use code points, which
+	// icon fonts fill with glyphs, so an icon in an item label was read as a separator: "a" plus
+	// U+E000 matched "a/" (#194).
+	private const char MaskedSlash = '\uFDD0';
+	private const char MaskedBackslash = '\uFDD1';
 
 	private static string MaskPathSeparators(string value) =>
 		value.Replace('/', MaskedSlash).Replace('\\', MaskedBackslash);
@@ -740,13 +692,16 @@ public static partial class TextFilter
 	// any of them does. A negated class cannot be split that way, since it must miss every piece at once,
 	// so it is listed in full however long it is, as is a class whose split would give the token more than
 	// MaxGlobClassAlternatives alternatives.
-	// Returns the token's alternatives, or null for a class that has no members at all because every
-	// range is reversed.
+	// A class with no members at all, because every range in it is reversed, is written as the reversed
+	// digit range "[9-0]", which DotNet.Glob matches against nothing ("[!9-0]", negated, matches any one
+	// character). It used to make the token unparseable, so it was dropped like half-typed input and the
+	// filter showed every item (#173).
+	// Returns the token's alternatives.
 	private const int MaxGlobClassMembers = 4096;
 
 	private const int MaxGlobClassAlternatives = 16;
 
-	internal static IReadOnlyList<string>? ExpandGlobClasses(string token)
+	internal static IReadOnlyList<string> ExpandGlobClasses(string token)
 	{
 		if (!token.Contains('['))
 		{
@@ -783,12 +738,7 @@ public static partial class TextFilter
 			}
 
 			string content = token[contentStart..close];
-			List<string>? rewritten = RewriteGlobClass(content, negated, MaxGlobClassAlternatives / results.Count);
-			if (rewritten is null)
-			{
-				return null;
-			}
-
+			List<string> rewritten = RewriteGlobClass(content, negated, MaxGlobClassAlternatives / results.Count);
 			string literal = token[index..open];
 			results = [.. results.SelectMany(result => rewritten.Select(piece => new StringBuilder(result.ToString()).Append(literal).Append(piece)))];
 			index = close + 1;
@@ -815,9 +765,8 @@ public static partial class TextFilter
 		return index;
 	}
 
-	// Returns the pieces a class is matched as, any of which may match, at most maxPieces of them; or
-	// null if the class has no members.
-	private static List<string>? RewriteGlobClass(string content, bool negated, int maxPieces)
+	// Returns the pieces a class is matched as, any of which may match, at most maxPieces of them.
+	private static List<string> RewriteGlobClass(string content, bool negated, int maxPieces)
 	{
 		if (!content.Contains('-') || IsNativeGlobRange(content))
 		{
@@ -826,7 +775,7 @@ public static partial class TextFilter
 
 		if (IsReversedLetterRange(content))
 		{
-			return [negated ? "[!9-0]" : "[9-0]"];
+			return [EmptyGlobClass(negated)];
 		}
 
 		List<char> singles = [];
@@ -839,8 +788,11 @@ public static partial class TextFilter
 			return pieces;
 		}
 
-		return ToGlobCharacterList(CollectGlobClassMembers(singles, ranges), negated) is string list ? [list] : null;
+		return [ToGlobCharacterList(CollectGlobClassMembers(singles, ranges), negated) ?? EmptyGlobClass(negated)];
 	}
+
+	// A class with no members, written as a reversed digit range, which case folding leaves alone.
+	private static string EmptyGlobClass(bool negated) => negated ? "[!9-0]" : "[9-0]";
 
 	// Splits a large non-negated class into a piece per native range plus one listed piece for the rest,
 	// or returns null if that gives more than maxPieces pieces.
@@ -1000,7 +952,7 @@ public static partial class TextFilter
 				// Each supplementary character becomes one code unit first, so "?" and a class member
 				// each stand for the whole character rather than half a surrogate pair (#176).
 				SupplementaryCharacterMap supplementaryCharacters = SupplementaryCharacterMap.Create(filterToken);
-				IReadOnlyList<string>? expandedTokens = ExpandGlobClasses(supplementaryCharacters.Apply(filterToken));
+				IReadOnlyList<string> expandedTokens = ExpandGlobClasses(supplementaryCharacters.Apply(filterToken));
 				// A token made only of "**/" segments expands to the empty string as well as to "*/".
 				// Glob.Parse throws on an empty pattern, which would mark the whole token unparseable and
 				// discard the valid expansions with it. An empty pattern could only match empty text, which
@@ -1010,7 +962,7 @@ public static partial class TextFilter
 				GlobOptions options = caseSensitivity is TextFilterCaseSensitivity.CaseInsensitive
 					? CaseInsensitiveGlobOptions
 					: CaseSensitiveGlobOptions;
-				LinearGlobMatcher[]? parsed = expandedTokens is null ? null : [.. expandedTokens
+				LinearGlobMatcher[] parsed = [.. expandedTokens
 					.SelectMany(expandedToken => ExpandGlobStarSegments(MaskPathSeparators(CollapseJoinedGlobStars(expandedToken))))
 					.Distinct(StringComparer.Ordinal)
 					.Where(pattern => pattern.Length != 0)
