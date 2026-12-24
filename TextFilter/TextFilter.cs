@@ -188,6 +188,12 @@ public static partial class TextFilter
 		Ensure.NotNull(keySelector);
 		Ensure.NotNull(filter);
 
+		// A glob filter is the same for every item, so it is parsed once here rather than once per item (#190).
+		if (filterType is TextFilterType.Glob && !string.IsNullOrWhiteSpace(filter))
+		{
+			return FilterGlob(items, keySelector, filter, textFilterMatchOptions, caseSensitivity);
+		}
+
 		IEnumerable<(TItem item, bool isMatch, int score)> matches = items.Select(item =>
 		{
 			bool isMatch = IsMatch(keySelector(item), filter, out int score, filterType, textFilterMatchOptions, caseSensitivity);
@@ -204,6 +210,23 @@ public static partial class TextFilter
 		}
 
 		return matches.Select(t => t.item);
+	}
+
+	// Compiles the filter when enumeration starts, as the per-item path parsed it on the first item, and streams
+	// the matches, so Take(n) or First() stops as soon as it has enough.
+	private static IEnumerable<TItem> FilterGlob<TItem>(IEnumerable<TItem> items, Func<TItem, string> keySelector, string filter, TextFilterMatchOptions textFilterMatchOptions, TextFilterCaseSensitivity caseSensitivity)
+	{
+		CompiledGlobFilter? compiled = null;
+		foreach (TItem item in items)
+		{
+			string text = keySelector(item);
+			Ensure.NotNull(text);
+			compiled ??= CompiledGlobFilter.Compile(filter, textFilterMatchOptions, caseSensitivity);
+			if (compiled.Matches(text))
+			{
+				yield return item;
+			}
+		}
 	}
 
 	/// <summary>
@@ -378,82 +401,7 @@ public static partial class TextFilter
 		Ensure.NotNull(text);
 		Ensure.NotNull(filter);
 
-		Dictionary<TextFilterTokenType, HashSet<string>> filterTokens = ExtractGlobFilterTokens(filter);
-		HashSet<string> textTokens = ExtractTextTokens(text, textFilterMatchOptions);
-
-		if (filterTokens.Count == 0)
-		{
-			return true; // empty filter matches all text
-		}
-
-		// The filter is split on whitespace, so under ByWholeString no single token can equal a text that
-		// contains a space ("my file.txt"). With only plain tokens, try the whole filter as one glob first;
-		// the per-token pass below still runs, so "*.jpg *.png" keeps matching "a.png" (#113).
-		// Each token's prefix escape is removed here too, as ExtractGlobFilterTokens does, or "\+my page"
-		// would keep its backslash as a literal separator and never match "+my page" (#216).
-		string wholeFilter = UnescapeLeadingPrefixes(filter.Trim());
-		if (textFilterMatchOptions is TextFilterMatchOptions.ByWholeString
-			&& filterTokens.Count == 1
-			&& filterTokens.ContainsKey(TextFilterTokenType.Optional)
-			&& wholeFilter.Any(char.IsWhiteSpace)
-			&& ResolveGlob(wholeFilter, caseSensitivity) is LinearGlobMatcher[] wholeFilterGlobs
-			&& IsGlobMatch(wholeFilterGlobs, text))
-		{
-			return true;
-		}
-
-		if (!filterTokens.TryGetValue(TextFilterTokenType.Excluded, out HashSet<string>? excludedTokens))
-		{
-			excludedTokens = [];
-		}
-
-		if (!filterTokens.TryGetValue(TextFilterTokenType.Required, out HashSet<string>? requiredTokens))
-		{
-			requiredTokens = [];
-		}
-
-		if (!filterTokens.TryGetValue(TextFilterTokenType.Optional, out HashSet<string>? optionalTokens))
-		{
-			optionalTokens = [];
-		}
-
-		// An unparseable excluded token is skipped rather than treated as match-anything, which here
-		// would exclude every item while the user is still typing the token.
-		bool anyExcludedMatches = excludedTokens.Any(filterToken => ResolveGlob(filterToken, caseSensitivity) is LinearGlobMatcher[] globs && textTokens.Any(token => IsGlobMatch(globs, token)));
-
-		if (anyExcludedMatches)
-		{
-			return false; // text contains an excluded token
-		}
-
-		Func<IEnumerable<string>, Func<string, bool>, bool> optionalMatchFunc = textFilterMatchOptions is TextFilterMatchOptions.ByWordAll
-			? Enumerable.All
-			: Enumerable.Any;
-
-		// An unparseable optional token is dropped before Any/All is applied. Left in, it would count
-		// as a match, which under Any lets every item through while the user is still typing a second
-		// token ("*.cs file[0-"). With none left, no optional constraint applies, as for one bad token.
-		List<string> parseableOptionalTokens = [.. optionalTokens.Where(filterToken => ResolveGlob(filterToken, caseSensitivity) is not null)];
-
-		bool anyOptionalMatches = optionalMatchFunc(parseableOptionalTokens, filterToken => AnyTokenMatchesGlobFilter(filterToken, textTokens, caseSensitivity));
-
-		if (parseableOptionalTokens.Count != 0 && !anyOptionalMatches)
-		{
-			return false; // optional tokens were set but text does not contain any optional tokens
-		}
-
-		// A required token asks whether it appears among the text's words, which is the same
-		// question the excluded tokens above ask, so it uses the same function under every match
-		// option. Matching it with AllTokensMatchGlobFilter under ByWordAll would instead demand
-		// that every word in the text match the one required token, which no multi-word text can do.
-		bool allRequiredMatches = requiredTokens.All(filterToken => AnyTokenMatchesGlobFilter(filterToken, textTokens, caseSensitivity));
-
-		if (!allRequiredMatches)
-		{
-			return false; // text does not contain all required tokens
-		}
-
-		return true;
+		return CompiledGlobFilter.Compile(filter, textFilterMatchOptions, caseSensitivity).Matches(text);
 	}
 
 	/// <summary>
