@@ -2,6 +2,9 @@
 
 Changes since v1.7.13:
 
+- Parse a glob filter once per Filter call, not once per item [patch] (Claude)
+- Match nothing for a glob class whose every range is reversed [patch] (Claude)
+- Mask glob separators to noncharacters so icon glyphs aren't read as / or \ [patch] (Claude)
 - Reuse the random test's StringBuilders across iterations (Claude)
 - Match globs in time linear in the pattern times the text [patch] (Claude)
 - Share the literal ] escape between closed and unclosed glob classes (Claude)
