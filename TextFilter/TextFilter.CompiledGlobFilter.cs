@@ -193,11 +193,14 @@ public static partial class TextFilter
 			return false;
 		}
 
+		// Every matcher resolved from one filter token shares the token's supplementary character map, so the text is
+		// mapped once per token, and a text with no supplementary character is returned as it is (#176).
 		private static bool AnyGlobMatches(LinearGlobMatcher[] globs, string maskedText)
 		{
+			string mappedText = globs[0].SupplementaryCharacters.Apply(maskedText);
 			foreach (LinearGlobMatcher glob in globs)
 			{
-				if (glob.IsMatch(maskedText))
+				if (glob.IsMatch(mappedText))
 				{
 					return true;
 				}

@@ -36,17 +36,24 @@ internal sealed class LinearGlobMatcher
 	private readonly IGlobTokenEvaluator[][]? segments;
 	private readonly int[]? segmentLengths;
 
-	private LinearGlobMatcher(Glob glob, IGlobTokenEvaluator[][]? segments, int[]? segmentLengths)
+	private LinearGlobMatcher(Glob glob, IGlobTokenEvaluator[][]? segments, int[]? segmentLengths, SupplementaryCharacterMap supplementaryCharacters)
 	{
 		this.glob = glob;
 		this.segments = segments;
 		this.segmentLengths = segmentLengths;
+		SupplementaryCharacters = supplementaryCharacters;
 	}
 
 	/// <summary>
-	/// Creates a matcher for <paramref name="glob"/>, which must have been parsed with <paramref name="options"/>.
+	/// The stand-ins the pattern was parsed with, which a text must be given before it is matched.
 	/// </summary>
-	internal static LinearGlobMatcher Create(Glob glob, GlobOptions options)
+	internal SupplementaryCharacterMap SupplementaryCharacters { get; }
+
+	/// <summary>
+	/// Creates a matcher for <paramref name="glob"/>, which must have been parsed with <paramref name="options"/>
+	/// from a pattern that <paramref name="supplementaryCharacters"/> was applied to.
+	/// </summary>
+	internal static LinearGlobMatcher Create(Glob glob, GlobOptions options, SupplementaryCharacterMap supplementaryCharacters)
 	{
 		GlobTokenEvaluatorFactory factory = new(options.Evaluation);
 		List<IGlobTokenEvaluator[]> segments = [];
@@ -77,7 +84,7 @@ internal sealed class LinearGlobMatcher
 
 			if (evaluator is null || evaluator.ConsumesVariableLength)
 			{
-				return new(glob, null, null);
+				return new(glob, null, null, supplementaryCharacters);
 			}
 
 			current.Add(evaluator);
@@ -86,7 +93,7 @@ internal sealed class LinearGlobMatcher
 
 		segments.Add([.. current]);
 		segmentLengths.Add(currentLength);
-		return new(glob, [.. segments], [.. segmentLengths]);
+		return new(glob, [.. segments], [.. segmentLengths], supplementaryCharacters);
 	}
 
 	/// <summary>

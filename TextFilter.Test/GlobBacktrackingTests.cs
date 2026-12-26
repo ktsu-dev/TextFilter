@@ -87,7 +87,7 @@ public class GlobBacktrackingTests
 			}
 
 			Glob glob = Glob.Parse(pattern.ToString(), options);
-			LinearGlobMatcher matcher = LinearGlobMatcher.Create(glob, options);
+			LinearGlobMatcher matcher = LinearGlobMatcher.Create(glob, options, SupplementaryCharacterMap.Empty);
 			Assert.AreEqual(glob.IsMatch(text.ToString()), matcher.IsMatch(text.ToString()),
 				$"pattern '{pattern}' text '{text}' caseInsensitive={caseInsensitive}");
 		}

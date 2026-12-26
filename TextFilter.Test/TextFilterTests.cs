@@ -1324,6 +1324,43 @@ public class TextFilterTests
 	}
 
 	[TestMethod]
+	[DataRow("icon\U0001F600.png", "icon?.png", true)]
+	[DataRow("icon\U0001F600.png", "icon??.png", false)]
+	[DataRow("\U00020BB7\u91CE\u5BB6", "??\u5BB6", true)]
+	[DataRow("\U00020BB7\u91CE\u5BB6", "???\u5BB6", false)]
+	[DataRow("\u5409\u91CE\u5BB6", "??\u5BB6", true)]
+	[DataRow("x\U0001F600", "x[\U0001F600\U0001F389]", true)]
+	[DataRow("x\U0001F389", "x[\U0001F600\U0001F389]", true)]
+	[DataRow("x\U0001F603", "x[\U0001F600\U0001F389]", false)]
+	[DataRow("x\U0001F600", "x[!a]", true)]
+	[DataRow("x\U0001F600", "x[!\U0001F600]", false)]
+	[DataRow("x\U0001F603", "x[!\U0001F600]", true)]
+	[DataRow("x\U0001F600", "x\U0001F600", true)]
+	[DataRow("x\U0001F603", "x\U0001F600", false)]
+	[DataRow("\U0001F600 party \U0001F389", "\U0001F600*\U0001F389", true)]
+	[DataRow("\U0001F600\U0001F600", "?", false)]
+	public void GlobCountsASupplementaryCharacterAsOneCharacter(string text, string pattern, bool expected)
+	{
+		// DotNet.Glob sees UTF-16 code units, so an emoji or CJK Extension B character was two characters
+		// to "?" and to a class, and a listed one never matched itself (#176).
+		foreach (TextFilterCaseSensitivity caseSensitivity in Enum.GetValues<TextFilterCaseSensitivity>())
+		{
+			Assert.AreEqual(expected, TextFilter.IsMatch(text, pattern, TextFilterType.Glob, TextFilterMatchOptions.ByWholeString, caseSensitivity), $"{pattern} against {text} ({caseSensitivity})");
+		}
+	}
+
+	[TestMethod]
+	public void GlobFilterKeepsItemsWithSupplementaryCharacters()
+	{
+		string[] items = ["icon\U0001F600.png", "icon\U0001F389.png", "icona.png", "\U00020BB7\u91CE\u5BB6 menu.txt"];
+
+		CollectionAssert.AreEqual(new List<string> { "icon\U0001F600.png", "icon\U0001F389.png", "icona.png" }, TextFilter.Filter(items, "icon?.png").ToList());
+		CollectionAssert.AreEqual(new List<string> { "icon\U0001F600.png", "icon\U0001F389.png" }, TextFilter.Filter(items, "icon[!a].png").ToList());
+		CollectionAssert.AreEqual(new List<string> { "icon\U0001F389.png", "icona.png", "\U00020BB7\u91CE\u5BB6 menu.txt" }, TextFilter.Filter(items, "-icon\U0001F600.png").ToList());
+		CollectionAssert.AreEqual(new List<string> { "\U00020BB7\u91CE\u5BB6 menu.txt" }, TextFilter.Filter(items, "??\u5BB6 menu.txt", TextFilterType.Glob, TextFilterMatchOptions.ByWholeString).ToList());
+	}
+
+	[TestMethod]
 	public void GlobFilterWithARangeSpanningTheSeparatorMaskKeepsPathItems()
 	{
 		string[] items = ["docs/", "src/", "readme.md", "\u30E1\u30E2.txt", "\u30E1\u30E2"];
