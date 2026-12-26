@@ -2,6 +2,9 @@
 
 Changes since v1.7.13:
 
+- Merge main into claude/textfilter-176-supplementary-glob (Claude)
+- Step over surrogate pairs with a while loop, not by bumping a for index (matt-edmondson)
+- Count an emoji or other supplementary character as one glob character [patch] (matt-edmondson)
 - Parse a glob filter once per Filter call, not once per item [patch] (Claude)
 - Match nothing for a glob class whose every range is reversed [patch] (Claude)
 - Mask glob separators to noncharacters so icon glyphs aren't read as / or \ [patch] (Claude)
